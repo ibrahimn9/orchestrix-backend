@@ -1,0 +1,20 @@
+import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { ConfigModule } from '@nestjs/config';
+import { StoreTemplatesService } from './store-templates.service';
+import { StoreTemplatesController } from './store-templates.controller';
+import { StoreTemplate } from './entities/store-template.entity';
+import { StoreTemplatePreset } from './entities/store-template-preset.entity';
+import { Store } from '../stores/entities/store.entity';
+import { Product } from '../products/entities/product.entity';
+
+@Module({
+  imports: [
+    ConfigModule,
+    TypeOrmModule.forFeature([StoreTemplate, StoreTemplatePreset, Store, Product]),
+  ],
+  controllers: [StoreTemplatesController],
+  providers: [StoreTemplatesService],
+  exports: [StoreTemplatesService],
+})
+export class StoreTemplatesModule {}

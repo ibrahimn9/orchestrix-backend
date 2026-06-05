@@ -1,0 +1,39 @@
+services:
+  postgres:
+    image: postgres:17
+    container_name: orchestrix-postgres
+    environment:
+      POSTGRES_USER: ${DATABASE_USER}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD}
+      POSTGRES_DB: ${DATABASE_NAME}
+    ports:
+      - "${DATABASE_PORT}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - orchestrix-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DATABASE_USER}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: orchestrix-pgadmin
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@orchestrix.dev
+      PGADMIN_DEFAULT_PASSWORD: admin
+    ports:
+      - "5050:80"
+    networks:
+      - orchestrix-network
+    depends_on:
+      - postgres
+
+volumes:
+  postgres_data:
+
+networks:
+  orchestrix-network:
+    driver: bridge
