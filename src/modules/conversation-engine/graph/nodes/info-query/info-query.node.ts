@@ -17,7 +17,7 @@ export async function infoQueryNode(
   
   debugLog?.(`Entering infoQueryNode`);
 
-  const products = await productsService.findAll(store.owner, config.configurable.storeId);
+  const products = await productsService.findCatalog(config.configurable.storeId);
   const deps: CartToolDeps = {
     cart: [...state.cart],
     products,

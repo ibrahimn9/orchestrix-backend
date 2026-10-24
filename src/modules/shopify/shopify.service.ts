@@ -104,22 +104,7 @@ export class ShopifyService {
       const shopifyProducts = data.products;
 
       for (const sp of shopifyProducts) {
-        const product = {
-          name: sp.title,
-          description: sp.body_html?.replace(/<[^>]*>/g, '') || '',
-          price: parseFloat(sp.variants[0]?.price || '0'),
-          images: sp.images?.map((img: any) => img.src) || [],
-          available: sp.status === 'active',
-          storeId,
-          shopifyId: String(sp.id),
-          variants: sp.variants?.map((v: any) => ({
-            characteristics: this.parseVariantTitle(v.title),
-            price: parseFloat(v.price),
-            available: v.inventory_management === 'shopify' ? v.inventory_quantity > 0 : true,
-            shopifyVariantId: String(v.id),
-            quantity: v.inventory_quantity || 0,
-          })),
-        };
+        const product = this.mapShopifyProduct(sp, storeId);
         await this.productsService.upsertFromShopify(product);
       }
 
@@ -131,15 +116,36 @@ export class ShopifyService {
     }
   }
 
-  public parseVariantTitle(title: string): Record<string, string> {
-    if (!title || title === 'Default Title') return {};
-    const parts = title.split(' / ');
-    const keys = ['Size', 'Color', 'Material'];
-    return parts.reduce((acc, val, i) => {
-      acc[keys[i] || `Option${i+1}`] = val;
-      return acc;
-    }, {} as Record<string, string>);
+  /** Shopify product JSON -> our product shape (used by bulk sync and webhooks) */
+  public mapShopifyProduct(sp: any, storeId: string) {
+    // Shopify's lone "Title / Default Title" option means a simple product
+    const options = (sp.options || [])
+      .filter((o: any) => !(o.name === 'Title' && o.values?.length === 1 && o.values[0] === 'Default Title'))
+      .map((o: any) => ({ name: o.name, values: o.values || [] }));
+    return {
+      name: sp.title,
+      description: sp.body_html?.replace(/<[^>]*>/g, '') || '',
+      images: sp.images?.map((img: any) => img.src) || [],
+      status: ['active', 'draft', 'archived'].includes(sp.status) ? sp.status : 'draft',
+      options,
+      trackInventory: sp.variants?.some((v: any) => v.inventory_management === 'shopify') ?? true,
+      storeId,
+      shopifyId: String(sp.id),
+      variants: sp.variants?.map((v: any) => ({
+        characteristics: Object.fromEntries(
+          options.map((o: any, i: number) => [o.name, v[`option${i + 1}`]]),
+        ),
+        price: parseFloat(v.price),
+        compareAtPrice: v.compare_at_price && parseFloat(v.compare_at_price) > parseFloat(v.price)
+          ? parseFloat(v.compare_at_price) : null,
+        sku: v.sku || null,
+        shopifyVariantId: String(v.id),
+        quantity: Math.max(0, v.inventory_quantity || 0),
+      })),
+    };
   }
+
+
 
   // ─── PUSH PRODUCT TO SHOPIFY ────────────────────────────────────
   async pushProduct(store: Store, product: any): Promise<string | null> {
@@ -148,20 +154,9 @@ export class ShopifyService {
     try {
       const accessToken = await this.refreshTokenIfNeeded(store);
       
-      // 1. Extract unique option names from all variants
-      const optionNames = new Set<string>();
-      if (product.variants && product.variants.length > 0) {
-        product.variants.forEach((v: any) => {
-          if (v.characteristics) {
-            Object.keys(v.characteristics).forEach(key => optionNames.add(key));
-          }
-        });
-      }
-
-      const finalOptionNames = Array.from(optionNames).slice(0, 3); // Shopify limit is 3 options
-      if (finalOptionNames.length === 0 && product.variants && product.variants.length > 0) {
-        finalOptionNames.push('Title'); // Fallback
-      }
+      // 1. Options map 1:1 (both sides allow max 3); simple products use Shopify's default variant
+      const finalOptionNames: string[] = (product.options || []).map((o: any) => o.name);
+      const inventoryManagement = product.trackInventory ? 'shopify' : null;
 
       // 2. Prepare Shopify Product Body
       const shopifyProductData = {
@@ -170,7 +165,7 @@ export class ShopifyService {
           body_html: product.description ? `<p>${product.description}</p>` : "",
           vendor: store.name,
           product_type: product.category?.name || "General",
-          status: product.available ? 'active' : 'draft',
+          status: product.status || 'draft',
           images: product.images?.map((img: string) => {
             if (img.startsWith('http')) {
               return { src: img };
@@ -186,30 +181,27 @@ export class ShopifyService {
               }
             }
           }) || [],
-          options: finalOptionNames.map(name => ({ name })),
-          variants: product.variants && product.variants.length > 0 
-            ? product.variants.map((v: any) => {
-                const variantData: any = {
-                  price: String(v.price || product.price),
-                  inventory_quantity: v.quantity || 0,
-                  inventory_management: 'shopify',
-                };
-                
-                // Map options by index
-                finalOptionNames.forEach((name, index) => {
-                  variantData[`option${index + 1}`] = v.characteristics?.[name] || 'Default';
-                });
+          ...(finalOptionNames.length > 0 ? { options: finalOptionNames.map(name => ({ name })) } : {}),
+          variants: (product.variants || []).map((v: any) => {
+            const variantData: any = {
+              price: String(v.price),
+              compare_at_price: v.compareAtPrice != null ? String(v.compareAtPrice) : null,
+              sku: v.sku || undefined,
+              inventory_quantity: v.quantity || 0,
+              inventory_management: inventoryManagement,
+            };
 
-                if (v.shopifyVariantId) variantData.id = v.shopifyVariantId;
-                
-                return variantData;
-              })
-            : [{
-                price: String(product.price || 0),
-                inventory_management: 'shopify',
-                inventory_quantity: 0,
-                option1: 'Default Title'
-              }]
+            if (finalOptionNames.length > 0) {
+              finalOptionNames.forEach((name, index) => {
+                variantData[`option${index + 1}`] = v.characteristics?.[name];
+              });
+            } else {
+              variantData.option1 = 'Default Title';
+            }
+
+            if (v.shopifyVariantId) variantData.id = v.shopifyVariantId;
+            return variantData;
+          })
         }
       };
 

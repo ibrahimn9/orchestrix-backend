@@ -36,7 +36,7 @@ export async function customerDetailsNode(
     };
   }
 
-  const products = await productsService.findAll(store.owner, config.configurable.storeId);
+  const products = await productsService.findCatalog(config.configurable.storeId);
   const cart: any[] = [...state.cart];
   const cartDeps: CartToolDeps = {
     cart,

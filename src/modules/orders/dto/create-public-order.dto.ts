@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsString,
   IsNumber,
+  IsInt,
   IsArray,
   ValidateNested,
   Min,
@@ -21,13 +22,15 @@ export class PublicOrderItemDto {
   @IsUUID()
   variantId?: string;
 
-  @IsNumber()
+  @IsInt()
   @Min(1)
   quantity: number;
 
+  // Informational only: prices are always recomputed on the server
+  @IsOptional()
   @IsNumber()
   @Min(0)
-  price: number;
+  price?: number;
 }
 
 export class CreatePublicOrderDto {
@@ -40,9 +43,11 @@ export class CreatePublicOrderDto {
   @Type(() => PublicOrderItemDto)
   items: PublicOrderItemDto[];
 
+  // Informational only: the total is always recomputed on the server
+  @IsOptional()
   @IsNumber()
   @Min(0)
-  total: number;
+  total?: number;
 
   @IsNotEmpty()
   orderData: {

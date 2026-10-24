@@ -16,13 +16,15 @@ export function formatCatalogAsYaml(products: Product[]) {
   
   products.forEach((product, pIdx) => {
     const pRef = `p${pIdx + 1}`;
-    refKeyMap[pRef] = { productId: product.id };
+    const isSimple = !(product.options?.length) && product.variants?.length === 1;
+    // Simple products point straight at their single default variant
+    refKeyMap[pRef] = { productId: product.id, variantId: isSimple ? product.variants[0].id : undefined };
     
     yaml += `  - ref: ${pRef}\n`;
     yaml += `    name: "${product.name}"\n`;
     
-    // Add variant mappings to refKeyMap (p1.v1, p1.v2, etc.)
-    if (product.variants && product.variants.length > 0) {
+    // Add variant mappings to refKeyMap (p1.v1, p1.v2, etc.) for products with options
+    if (!isSimple && product.variants && product.variants.length > 0) {
       product.variants.forEach((variant, vIdx) => {
         const variantRef = `${pRef}.v${vIdx + 1}`;
         refKeyMap[variantRef] = { productId: product.id, variantId: variant.id };

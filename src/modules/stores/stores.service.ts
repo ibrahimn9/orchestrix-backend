@@ -183,9 +183,15 @@ export class StoresService {
       );
     }
 
-    const image = store.image;
+    // Products are deleted by the DB cascade, so collect their image files first
+    const productImages: { images: string[] | null }[] = await this.storesRepository.manager.query(
+      'SELECT images FROM products WHERE "storeId" = $1',
+      [store.id],
+    );
+    const files = [store.image, ...productImages.flatMap((p) => p.images ?? [])];
+
     const removed = await this.storesRepository.remove(store);
-    await removeUploadedFile(image);
+    for (const file of files) await removeUploadedFile(file);
     return removed;
   }
 

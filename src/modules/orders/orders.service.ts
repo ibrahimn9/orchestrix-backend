@@ -9,7 +9,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, DataSource } from 'typeorm';
 import { Order, OrderStatus, DeliveryType } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
-import { Product } from '../products/entities/product.entity';
+import { Product, ProductStatus } from '../products/entities/product.entity';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Customer } from '../customers/entities/customer.entity';
 import { Store } from '../stores/entities/store.entity';
@@ -91,40 +91,104 @@ export class OrdersService {
     return `ORD-${year}-${seq}`;
   }
 
-  // ── Calculate effective price for a product/variant considering offers ───
-
-  private calculateEffectivePrice(
-    product: Product,
-    variant: ProductVariant | null,
-    quantity: number,
-  ): { unitPrice: number; discountAmount: number; lineTotal: number; hadOffer: boolean } {
-    const basePrice = variant ? Number(variant.price) : Number(product.price);
-    let discountAmount = 0;
-    let hadOffer = false;
-
-    if (
-      product.offer &&
-      product.discount > 0 &&
-      (!product.discountExpiration || new Date(product.discountExpiration) > new Date())
-    ) {
-      hadOffer = true;
-      if (product.discountType === 'percentage') {
-        discountAmount = (basePrice * Number(product.discount)) / 100;
-      } else {
-        // Fixed discount
-        discountAmount = Math.min(Number(product.discount), basePrice);
-      }
+  // ── Build one order line (shared by seller, AI agent and storefront orders) ──
+  //
+  // The variant price is the selling price. A compare-at price above it means
+  // the product is on sale ("prix barré"): the saving is already in the price,
+  // so no extra discount is applied on top.
+  private async buildOrderItem(
+    queryRunner: any,
+    storeId: string,
+    itemDto: { productId: string; variantId?: string; quantity: number },
+    opts: { requireActive: boolean },
+  ): Promise<OrderItem> {
+    // Lock the product row to prevent race conditions on inventory
+    const product = await queryRunner.manager.findOne(Product, {
+      where: { id: itemDto.productId, store: { id: storeId } },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!product) {
+      throw new NotFoundException(`Product ${itemDto.productId} not found in this store`);
+    }
+    if (product.status === ProductStatus.ARCHIVED || (opts.requireActive && product.status !== ProductStatus.ACTIVE)) {
+      throw new BadRequestException(`"${product.name}" is not available for sale`);
     }
 
-    const effectiveUnitPrice = basePrice - discountAmount;
-    const lineTotal = effectiveUnitPrice * quantity;
+    let variant: ProductVariant | null;
+    if (itemDto.variantId) {
+      variant = await queryRunner.manager.findOne(ProductVariant, {
+        where: { id: itemDto.variantId, product: { id: product.id } },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!variant) {
+        throw new NotFoundException(`Variant ${itemDto.variantId} not found for product ${product.name}`);
+      }
+    } else {
+      // Simple products have a single default variant; otherwise the buyer must choose
+      const variants: ProductVariant[] = await queryRunner.manager.find(ProductVariant, {
+        where: { product: { id: product.id } },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (variants.length !== 1) {
+        throw new BadRequestException(`Choose a variant of "${product.name}"`);
+      }
+      variant = variants[0];
+    }
 
-    return {
-      unitPrice: basePrice,
-      discountAmount,
-      lineTotal,
-      hadOffer,
-    };
+    if (product.trackInventory) {
+      if (variant!.quantity < itemDto.quantity) {
+        throw new BadRequestException(
+          `Insufficient stock for ${product.name}. Available: ${variant!.quantity}, Requested: ${itemDto.quantity}`,
+        );
+      }
+      variant!.quantity -= itemDto.quantity;
+      variant!.available = variant!.quantity > 0;
+      await queryRunner.manager.save(ProductVariant, variant);
+    }
+
+    product.numberOfSales += itemDto.quantity;
+    await queryRunner.manager.save(Product, product);
+
+    const unitPrice = Number(variant!.price);
+    const item = new OrderItem();
+    item.productId = product.id;
+    item.variantId = variant!.id;
+    item.quantity = itemDto.quantity;
+    item.unitPrice = unitPrice;
+    item.discountAmount = 0;
+    item.lineTotal = unitPrice * itemDto.quantity;
+    item.productName = product.name;
+    item.variantCharacteristics = Object.keys(variant!.characteristics ?? {}).length ? variant!.characteristics : null;
+    item.hadOffer = variant!.compareAtPrice != null && Number(variant!.compareAtPrice) > unitPrice;
+    item.returnedQuantity = 0;
+    return item;
+  }
+
+  /**
+   * Lock a variant row and report whether its product tracks stock.
+   * (Postgres can't FOR UPDATE through an outer join, so the product is read separately.)
+   */
+  private async lockTrackedVariant(queryRunner: any, variantId: string): Promise<ProductVariant | null> {
+    const variant: ProductVariant | null = await queryRunner.manager.findOne(ProductVariant, {
+      where: { id: variantId },
+      lock: { mode: 'pessimistic_write' },
+    });
+    if (!variant) return null;
+    const rows: { trackInventory: boolean }[] = await queryRunner.manager.query(
+      'SELECT p."trackInventory" FROM products p JOIN product_variants v ON v."productId" = p.id WHERE v.id = $1',
+      [variantId],
+    );
+    return rows[0]?.trackInventory ? variant : null;
+  }
+
+  /** Put units back on the shelf (cancel / return / reduced quantity), only for tracked products */
+  private async restock(queryRunner: any, variantId: string | null, quantity: number) {
+    if (!variantId || quantity <= 0) return;
+    const variant = await this.lockTrackedVariant(queryRunner, variantId);
+    if (!variant) return;
+    variant.quantity += quantity;
+    variant.available = true;
+    await queryRunner.manager.save(ProductVariant, variant);
   }
 
   // ── Resolve delivery fee from store's supported wilaya config ─────────────
@@ -184,61 +248,9 @@ export class OrdersService {
       let totalDiscount = 0;
 
       for (const itemDto of dto.items) {
-        // Lock the product row to prevent race conditions on inventory
-        const product = await queryRunner.manager.findOne(Product, {
-          where: { id: itemDto.productId, store: { id: store.id } },
-          lock: { mode: 'pessimistic_write' },
-        });
-
-        if (!product) {
-          throw new NotFoundException(`Product ${itemDto.productId} not found in this store`);
-        }
-
-        let variant: ProductVariant | null = null;
-        if (itemDto.variantId) {
-          variant = await queryRunner.manager.findOne(ProductVariant, {
-            where: { id: itemDto.variantId, product: { id: product.id } },
-            lock: { mode: 'pessimistic_write' },
-          });
-          if (!variant) {
-            throw new NotFoundException(`Variant ${itemDto.variantId} not found for product ${product.name}`);
-          }
-
-          // Check stock
-          if (variant.quantity < itemDto.quantity) {
-            throw new BadRequestException(
-              `Insufficient stock for ${product.name} (${JSON.stringify(variant.characteristics)}). Available: ${variant.quantity}, Requested: ${itemDto.quantity}`,
-            );
-          }
-
-          // Deduct stock
-          variant.quantity -= itemDto.quantity;
-          if (variant.quantity === 0) variant.available = false;
-          await queryRunner.manager.save(ProductVariant, variant);
-        }
-
-        // Calculate price with offer snapshot
-        const pricing = this.calculateEffectivePrice(product, variant, itemDto.quantity);
-
-        subtotal += pricing.unitPrice * itemDto.quantity;
-        totalDiscount += pricing.discountAmount * itemDto.quantity;
-
-        // Increment product sales counter
-        product.numberOfSales += itemDto.quantity;
-        await queryRunner.manager.save(Product, product);
-
-        const item = new OrderItem();
-        item.productId = product.id;
-        item.variantId = variant?.id ?? null;
-        item.quantity = itemDto.quantity;
-        item.unitPrice = pricing.unitPrice;
-        item.discountAmount = pricing.discountAmount;
-        item.lineTotal = pricing.lineTotal;
-        item.productName = product.name;
-        item.variantCharacteristics = variant?.characteristics ?? null;
-        item.hadOffer = pricing.hadOffer;
-        item.returnedQuantity = 0;
-
+        // Sellers may order draft products manually; the AI agent only sees active ones
+        const item = await this.buildOrderItem(queryRunner, store.id, itemDto, { requireActive: false });
+        subtotal += item.lineTotal;
         orderItems.push(item);
       }
 
@@ -586,17 +598,7 @@ export class OrdersService {
         }
 
         // Restore inventory for returned quantity
-        if (orderItem.variantId) {
-          const variant = await queryRunner.manager.findOne(ProductVariant, {
-            where: { id: orderItem.variantId },
-            lock: { mode: 'pessimistic_write' },
-          });
-          if (variant) {
-            variant.quantity += returnItem.quantity;
-            variant.available = true;
-            await queryRunner.manager.save(ProductVariant, variant);
-          }
-        }
+        await this.restock(queryRunner, orderItem.variantId, returnItem.quantity);
 
         // Restore product sales counter
         if (orderItem.productId) {
@@ -734,12 +736,9 @@ export class OrdersService {
       const quantityDiff = newQuantity - orderItem.quantity;
 
       if (quantityDiff !== 0) {
-        // Update Inventory
+        // Update Inventory (tracked products only)
         if (orderItem.variantId) {
-          const variant = await queryRunner.manager.findOne(ProductVariant, {
-            where: { id: orderItem.variantId },
-            lock: { mode: 'pessimistic_write' },
-          });
+          const variant = await this.lockTrackedVariant(queryRunner, orderItem.variantId);
 
           if (variant) {
             if (quantityDiff > 0 && variant.quantity < quantityDiff) {
@@ -748,7 +747,7 @@ export class OrdersService {
               );
             }
             variant.quantity -= quantityDiff;
-            if (variant.quantity === 0) variant.available = false;
+            variant.available = variant.quantity > 0;
             await queryRunner.manager.save(ProductVariant, variant);
           }
         }
@@ -858,16 +857,7 @@ export class OrdersService {
 
   private async restoreInventory(order: Order, queryRunner: any): Promise<void> {
     for (const item of order.items) {
-      if (item.variantId) {
-        const variant = await queryRunner.manager.findOne(ProductVariant, {
-          where: { id: item.variantId },
-        });
-        if (variant) {
-          variant.quantity += item.quantity - item.returnedQuantity;
-          variant.available = true;
-          await queryRunner.manager.save(ProductVariant, variant);
-        }
-      }
+      await this.restock(queryRunner, item.variantId, item.quantity - item.returnedQuantity);
       if (item.productId) {
         const product = await queryRunner.manager.findOne(Product, {
           where: { id: item.productId },
@@ -1062,55 +1052,8 @@ export class OrdersService {
       let totalDiscount = 0;
 
       for (const itemDto of dto.items) {
-        const product = await queryRunner.manager.findOne(Product, {
-          where: { id: itemDto.productId, store: { id: store.id } },
-          lock: { mode: 'pessimistic_write' },
-        });
-
-        if (!product) {
-          throw new NotFoundException(`Product ${itemDto.productId} not found in this store`);
-        }
-
-        let variant: ProductVariant | null = null;
-        if (itemDto.variantId) {
-          variant = await queryRunner.manager.findOne(ProductVariant, {
-            where: { id: itemDto.variantId, product: { id: product.id } },
-            lock: { mode: 'pessimistic_write' },
-          });
-          if (!variant) {
-            throw new NotFoundException(`Variant ${itemDto.variantId} not found for product ${product.name}`);
-          }
-
-          if (variant.quantity < itemDto.quantity) {
-            throw new BadRequestException(
-              `Insufficient stock for ${product.name}. Available: ${variant.quantity}, Requested: ${itemDto.quantity}`,
-            );
-          }
-
-          variant.quantity -= itemDto.quantity;
-          if (variant.quantity === 0) variant.available = false;
-          await queryRunner.manager.save(ProductVariant, variant);
-        }
-
-        const pricing = this.calculateEffectivePrice(product, variant, itemDto.quantity);
-        subtotal += pricing.unitPrice * itemDto.quantity;
-        totalDiscount += pricing.discountAmount * itemDto.quantity;
-
-        product.numberOfSales += itemDto.quantity;
-        await queryRunner.manager.save(Product, product);
-
-        const item = new OrderItem();
-        item.productId = product.id;
-        item.variantId = variant?.id ?? null;
-        item.quantity = itemDto.quantity;
-        item.unitPrice = pricing.unitPrice;
-        item.discountAmount = pricing.discountAmount;
-        item.lineTotal = pricing.lineTotal;
-        item.productName = product.name;
-        item.variantCharacteristics = variant?.characteristics ?? null;
-        item.hadOffer = pricing.hadOffer;
-        item.returnedQuantity = 0;
-
+        const item = await this.buildOrderItem(queryRunner, store.id, itemDto, { requireActive: true });
+        subtotal += item.lineTotal;
         orderItems.push(item);
       }
 

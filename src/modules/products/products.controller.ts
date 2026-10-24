@@ -1,35 +1,47 @@
-import { 
-  Controller, 
-  Get, 
-  Post, 
-  Body, 
-  Patch, 
-  Param, 
-  Delete, 
-  UseGuards, 
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Patch,
+  Param,
+  Delete,
+  UseGuards,
   Query,
   ParseUUIDPipe,
+  ParseEnumPipe,
   UseInterceptors,
   UploadedFiles,
+  UploadedFile,
   ClassSerializerInterceptor,
-  BadRequestException
+  BadRequestException,
 } from '@nestjs/common';
-import { FilesInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname, join, basename } from 'path';
+import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
+import { diskStorage, memoryStorage } from 'multer';
+import { extname, join } from 'path';
 import * as fs from 'fs';
 import sharp from 'sharp';
-import { ProductsService } from './products.service';
-import { CreateProductDto } from './dto/create-product.dto';
-import { UpdateProductDto } from './dto/update-product.dto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { ProductsService, MAX_PRODUCT_IMAGES } from './products.service';
+import {
+  CategoryDto,
+  CreateCategoryDto,
+  CreateProductPayloadDto,
+  ProductPayloadDto,
+  ProductQueryDto,
+} from './dto/create-product.dto';
+import { ProductStatus } from './entities/product.entity';
+import { ProductImportService } from './product-import.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { GetUser } from '../auth/decorators/get-user.decorator';
 import { User } from '../users/entities/user.entity';
+import { CleanupUploadOnErrorInterceptor } from '../../utils/upload.utils';
 
 // Extensions that WhatsApp/Twilio can't handle — convert to .jpg
 const CONVERT_EXTENSIONS = ['.jfif', '.webp', '.bmp', '.tiff', '.tif'];
 
-async function normalizeImages(files: Express.Multer.File[]): Promise<string[]> {
+async function normalizeImages(files: Express.Multer.File[] = []): Promise<string[]> {
   const paths: string[] = [];
   for (const file of files) {
     const ext = extname(file.originalname).toLowerCase();
@@ -48,10 +60,53 @@ async function normalizeImages(files: Express.Multer.File[]): Promise<string[]> 
   return paths;
 }
 
+const productImagesUpload = FilesInterceptor('images', MAX_PRODUCT_IMAGES, {
+  storage: diskStorage({
+    destination: (req, file, cb) => {
+      const dir = './uploads/products';
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      cb(null, dir);
+    },
+    filename: (req, file, cb) => {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+      cb(null, `${uniqueSuffix}${extname(file.originalname)}`);
+    },
+  }),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (!file.originalname.match(/\.(jpg|jpeg|png|gif|jfif|webp|bmp|tiff?)$/i)) {
+      return cb(new BadRequestException('Only image files are allowed'), false);
+    }
+    cb(null, true);
+  },
+});
+
+/** Products are sent as multipart: a JSON `payload` field + optional `images` files */
+async function parsePayload<T extends object>(cls: new () => T, raw?: string): Promise<T> {
+  let plain: unknown;
+  try {
+    plain = JSON.parse(raw ?? '');
+  } catch {
+    throw new BadRequestException('payload must be a JSON string');
+  }
+  const dto = plainToInstance(cls, plain);
+  const errors = await validate(dto, { whitelist: true, forbidNonWhitelisted: false });
+  if (errors.length > 0) {
+    const messages = errors.flatMap(function collect(e): string[] {
+      return [...Object.values(e.constraints ?? {}), ...(e.children ?? []).flatMap(collect)];
+    });
+    throw new BadRequestException(messages);
+  }
+  return dto;
+}
+
 @Controller('products')
 @UseInterceptors(ClassSerializerInterceptor)
 export class ProductsController {
-  constructor(private readonly productsService: ProductsService) {}
+  constructor(
+    private readonly productsService: ProductsService,
+    private readonly productImportService: ProductImportService,
+  ) {}
 
   // ============ PUBLIC ENDPOINTS (No Auth Required) ============
 
@@ -65,145 +120,9 @@ export class ProductsController {
     return this.productsService.findCategoriesPublic(storeId);
   }
 
-  // ============ PROTECTED ENDPOINTS (Auth Required) ============
+  // ============ CATEGORIES ============
+  // Declared before ':id' routes so "categories" is never parsed as a product id
 
-  @Post()
-  @UseGuards(JwtAuthGuard)
-  @UseInterceptors(
-    FilesInterceptor('images', 5, {
-      storage: diskStorage({
-        destination: (req, file, cb) => {
-          const path = './uploads/products';
-          if (!fs.existsSync(path)) {
-            fs.mkdirSync(path, { recursive: true });
-          }
-          cb(null, path);
-        },
-        filename: (req, file, cb) => {
-          const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-          cb(null, `${uniqueSuffix}${extname(file.originalname)}`);
-        },
-      }),
-    }),
-  )
-  async create(
-    @Body() createProductDto: CreateProductDto, 
-    @GetUser() user: User,
-    @UploadedFiles() files: Express.Multer.File[],
-    @Body('variants') rawVariants?: string
-  ) {
-    if (!files || files.length === 0) {
-      throw new BadRequestException('At least one image is required');
-    }
-    createProductDto.images = await normalizeImages(files);
-
-    // Parse variants directly from raw string, bypassing DTO transform
-    let parsedVariants: any[] = [];
-    if (rawVariants) {
-      try {
-        parsedVariants = JSON.parse(rawVariants);
-      } catch (e) {
-        parsedVariants = [];
-      }
-    }
-    createProductDto.variants = parsedVariants;
-
-    return this.productsService.create(createProductDto, user);
-  }
-
-  @Get()
-  @UseGuards(JwtAuthGuard)
-  findAll(
-    @GetUser() user: User, 
-    @Query('storeId') storeId?: string,
-    @Query('page') page?: string,
-    @Query('limit') limit?: string,
-  ) {
-    return this.productsService.findAll(
-      user, 
-      storeId,
-      page ? Number(page) : 1,
-      limit ? Number(limit) : 10
-    );
-  }
-
-  @Get(':id')
-  @UseGuards(JwtAuthGuard)
-  findOne(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
-    return this.productsService.findOne(id, user);
-  }
-
-  @Patch(':id')
-  @UseGuards(JwtAuthGuard)
-  @UseInterceptors(
-    FilesInterceptor('images', 5, {
-      storage: diskStorage({
-        destination: (req, file, cb) => {
-          const path = './uploads/products';
-          if (!fs.existsSync(path)) {
-            fs.mkdirSync(path, { recursive: true });
-          }
-          cb(null, path);
-        },
-        filename: (req, file, cb) => {
-          const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-          cb(null, `${uniqueSuffix}${extname(file.originalname)}`);
-        },
-      }),
-    }),
-  )
-  async update(
-    @Param('id', ParseUUIDPipe) id: string, 
-    @Body() updateProductDto: UpdateProductDto, 
-    @GetUser() user: User,
-    @UploadedFiles() files: Express.Multer.File[],
-    @Body('existingImages') existingImages?: string,
-    @Body('variants') rawVariants?: string
-  ) {
-    let images: string[] = [];
-    
-    // Parse existing images if provided
-    if (existingImages) {
-      try {
-        images = JSON.parse(existingImages);
-      } catch (e) {
-        images = [];
-      }
-    } else if (updateProductDto.images) {
-      images = updateProductDto.images;
-    }
-
-    // Add newly uploaded files
-    if (files && files.length > 0) {
-      const newImages = await normalizeImages(files);
-      images = [...images, ...newImages];
-    }
-
-    updateProductDto.images = images.slice(0, 5);
-
-    // Parse variants directly from raw string, bypassing DTO transform
-    let parsedVariants: any[] | undefined;
-    if (rawVariants) {
-      try {
-        parsedVariants = JSON.parse(rawVariants);
-      } catch (e) {
-        parsedVariants = undefined;
-      }
-    }
-    if (parsedVariants !== undefined) {
-      updateProductDto.variants = parsedVariants;
-    }
-
-    return this.productsService.update(id, updateProductDto, user);
-  }
-
-  @Delete(':id')
-  @UseGuards(JwtAuthGuard)
-  remove(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
-    return this.productsService.remove(id, user);
-  }
-
-  // Categories Endpoints
   @Get('categories/:storeId')
   @UseGuards(JwtAuthGuard)
   findCategories(@Param('storeId', ParseUUIDPipe) storeId: string, @GetUser() user: User) {
@@ -212,28 +131,99 @@ export class ProductsController {
 
   @Post('categories')
   @UseGuards(JwtAuthGuard)
-  createCategory(
-    @Body('name') name: string, 
-    @Body('storeId', ParseUUIDPipe) storeId: string, 
-    @GetUser() user: User
-  ) {
-    return this.productsService.createCategory(name, storeId, user);
+  createCategory(@Body() dto: CreateCategoryDto, @GetUser() user: User) {
+    return this.productsService.createCategory(dto.name, dto.storeId, user);
   }
 
-  // Rayons Endpoints
-  @Get('rayons/:storeId')
+  @Patch('categories/:id')
   @UseGuards(JwtAuthGuard)
-  findRayons(@Param('storeId', ParseUUIDPipe) storeId: string, @GetUser() user: User) {
-    return this.productsService.findRayons(storeId, user);
+  renameCategory(@Param('id', ParseUUIDPipe) id: string, @Body() dto: CategoryDto, @GetUser() user: User) {
+    return this.productsService.renameCategory(id, dto.name, user);
   }
 
-  @Post('rayons')
+  @Delete('categories/:id')
   @UseGuards(JwtAuthGuard)
-  createRayon(
-    @Body('name') name: string, 
-    @Body('storeId', ParseUUIDPipe) storeId: string, 
-    @GetUser() user: User
+  removeCategory(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
+    return this.productsService.removeCategory(id, user);
+  }
+
+  // ============ CSV IMPORT ============
+
+  @Post('import')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      storage: memoryStorage(),
+      limits: { fileSize: 2 * 1024 * 1024 },
+      fileFilter: (req, file, cb) => {
+        if (!file.originalname.match(/\.(csv|txt)$/i)) {
+          return cb(new BadRequestException('Upload a .csv file'), false);
+        }
+        cb(null, true);
+      },
+    }),
+  )
+  importCsv(
+    @Body('storeId', ParseUUIDPipe) storeId: string,
+    @UploadedFile() file: Express.Multer.File,
+    @GetUser() user: User,
   ) {
-    return this.productsService.createRayon(name, storeId, user);
+    if (!file) throw new BadRequestException('Upload a .csv file');
+    return this.productImportService.importCsv(storeId, file.buffer.toString('utf8'), user);
+  }
+
+  // ============ PRODUCTS ============
+
+  @Post()
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(productImagesUpload, CleanupUploadOnErrorInterceptor)
+  async create(
+    @Body('payload') rawPayload: string,
+    @GetUser() user: User,
+    @UploadedFiles() files: Express.Multer.File[],
+  ) {
+    const dto = await parsePayload(CreateProductPayloadDto, rawPayload);
+    return this.productsService.create(dto, await normalizeImages(files), user);
+  }
+
+  @Get()
+  @UseGuards(JwtAuthGuard)
+  findAll(@GetUser() user: User, @Query() query: ProductQueryDto) {
+    return this.productsService.findAll(user, query);
+  }
+
+  @Get(':id')
+  @UseGuards(JwtAuthGuard)
+  findOne(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
+    return this.productsService.findOne(id, user);
+  }
+
+  @Patch(':id/status')
+  @UseGuards(JwtAuthGuard)
+  setStatus(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body('status', new ParseEnumPipe(ProductStatus)) status: ProductStatus,
+    @GetUser() user: User,
+  ) {
+    return this.productsService.setStatus(id, status, user);
+  }
+
+  @Patch(':id')
+  @UseGuards(JwtAuthGuard)
+  @UseInterceptors(productImagesUpload, CleanupUploadOnErrorInterceptor)
+  async update(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body('payload') rawPayload: string,
+    @GetUser() user: User,
+    @UploadedFiles() files: Express.Multer.File[],
+  ) {
+    const dto = await parsePayload(ProductPayloadDto, rawPayload);
+    return this.productsService.update(id, dto, await normalizeImages(files), user);
+  }
+
+  @Delete(':id')
+  @UseGuards(JwtAuthGuard)
+  remove(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
+    return this.productsService.remove(id, user);
   }
 }

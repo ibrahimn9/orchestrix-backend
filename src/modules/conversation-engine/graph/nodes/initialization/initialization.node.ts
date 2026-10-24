@@ -10,7 +10,7 @@ export async function initializationNode(
   debugLog?.(`Entering initializationNode`, { storeId: config.configurable.storeId });
 
   // Load products for the store
-  const products = await productsService.findAll(store.owner, config.configurable.storeId);
+  const products = await productsService.findCatalog(config.configurable.storeId);
   debugLog?.(`initializationNode: loaded ${products.length} products`);
 
   const { yaml, refKeyMap } = formatCatalogAsYaml(products);

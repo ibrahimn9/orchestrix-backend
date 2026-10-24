@@ -23,7 +23,7 @@ export async function deliverySelectionNode(
 
   debugLog?.(`Entering deliverySelectionNode`, { incomingCartLength: state.cart?.length || 0, incomingCart: state.cart?.map(i => ({ prod: i.productId, qty: i.quantity })) });
 
-  const products = await productsService.findAll(store.owner, config.configurable.storeId);
+  const products = await productsService.findCatalog(config.configurable.storeId);
   const cart: any[] = [...state.cart];
   const cartDeps: CartToolDeps = {
     cart,

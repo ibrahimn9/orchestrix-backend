@@ -42,9 +42,13 @@ export class CleanupUploadOnErrorInterceptor implements NestInterceptor {
     const req = context.switchToHttp().getRequest();
     return next.handle().pipe(
       catchError((err) => {
-        const file: Express.Multer.File | undefined = req.file;
-        if (file?.path) {
-          fs.unlink(file.path).catch(() => undefined);
+        // Single-file (req.file) and multi-file (req.files) uploads
+        const files: Express.Multer.File[] = [
+          ...(req.file ? [req.file] : []),
+          ...(Array.isArray(req.files) ? req.files : []),
+        ];
+        for (const file of files) {
+          if (file?.path) fs.unlink(file.path).catch(() => undefined);
         }
         return throwError(() => err);
       }),

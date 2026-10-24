@@ -5,7 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { StoreTemplate, TemplateType } from './entities/store-template.entity';
 import { StoreTemplatePreset } from './entities/store-template-preset.entity';
 import { Store } from '../stores/entities/store.entity';
-import { Product } from '../products/entities/product.entity';
+import { Product, ProductStatus } from '../products/entities/product.entity';
 import { CreateStoreTemplateDto } from './dto/create-store-template.dto';
 import { UpdateStoreTemplateDto } from './dto/update-store-template.dto';
 import { ActivateTemplateDto } from './dto/activate-template.dto';
@@ -1716,7 +1716,7 @@ export class StoreTemplatesService {
 
     const products = store
       ? await this.productRepository.find({
-          where: { store: { id: store.id } },
+          where: { store: { id: store.id }, status: ProductStatus.ACTIVE },
           relations: ['category'],
           take: 15,
         })
@@ -2303,7 +2303,7 @@ Return ONLY the JSON object. No markdown, no commentary.`;
 
     // 2. Fetch the store's products
     const products = await this.productRepository.find({
-      where: { store: { id: storeId } },
+      where: { store: { id: storeId }, status: ProductStatus.ACTIVE },
       relations: ['category'],
       take: 20, // Limit to avoid huge prompts
     });

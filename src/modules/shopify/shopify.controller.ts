@@ -206,22 +206,7 @@ export class ShopifyController {
   }
 
   private async syncSingleProduct(storeId: string, sp: any) {
-    const product = {
-      name: sp.title,
-      description: sp.body_html?.replace(/<[^>]*>/g, '') || '',
-      price: parseFloat(sp.variants[0]?.price || '0'),
-      images: sp.images?.map((img: any) => img.src) || [],
-      available: sp.status === 'active',
-      storeId,
-      shopifyId: String(sp.id),
-      variants: sp.variants?.map((v: any) => ({
-        characteristics: this.shopifyService.parseVariantTitle(v.title),
-        price: parseFloat(v.price),
-        available: v.inventory_management === 'shopify' ? v.inventory_quantity > 0 : true,
-        shopifyVariantId: String(v.id),
-        quantity: v.inventory_quantity || 0,
-      })),
-    };
+    const product = this.shopifyService.mapShopifyProduct(sp, storeId);
     
     await this.productsService.upsertFromShopify(product);
     this.logger.log(`Product synced from Shopify webhook: ${sp.title}`);

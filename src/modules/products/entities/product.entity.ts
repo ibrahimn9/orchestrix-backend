@@ -2,12 +2,24 @@ import { Entity, Column, PrimaryGeneratedColumn, ManyToOne, OneToMany, CreateDat
 import { Store } from '../../stores/entities/store.entity';
 import { User } from '../../users/entities/user.entity';
 import { ProductCategory } from './product-category.entity';
-import { Rayon } from './rayon.entity';
 import { ProductVariant } from './product-variant.entity';
 
-export enum DiscountType {
-  PERCENTAGE = 'percentage',
-  FIXED = 'fixed',
+/**
+ * Shopify-style lifecycle:
+ * - active: visible on the storefront and sellable by the AI agent
+ * - draft: work in progress, hidden from customers
+ * - archived: no longer sold, kept for order history and analytics
+ */
+export enum ProductStatus {
+  ACTIVE = 'active',
+  DRAFT = 'draft',
+  ARCHIVED = 'archived',
+}
+
+/** A product option such as "Taille" with values ["S", "M", "L"] (max 3 per product). */
+export interface ProductOption {
+  name: string;
+  values: string[];
 }
 
 @Entity('products')
@@ -21,30 +33,31 @@ export class Product {
   @Column({ type: 'text', nullable: true })
   description: string;
 
+  @Column({ type: 'enum', enum: ProductStatus, default: ProductStatus.ACTIVE })
+  status: ProductStatus;
+
+  // Prices live on variants. These mirror the cheapest variant so lists,
+  // the storefront and the AI agent can show a "from" price without joins.
   @Column({ type: 'decimal', precision: 10, scale: 2 })
   price: number;
+
+  @Column({ type: 'decimal', precision: 10, scale: 2, nullable: true })
+  compareAtPrice: number | null;
 
   @Column({ type: 'jsonb', nullable: true, default: [] })
   images: string[];
 
+  // AI-generated visual description, used by the agent's image search
   @Column({ type: 'text', nullable: true })
   imageDescription: string;
 
-  @Column({ type: 'decimal', precision: 10, scale: 2, default: 0 })
-  discount: number;
+  /** Empty = simple product with a single default variant */
+  @Column({ type: 'jsonb', default: [] })
+  options: ProductOption[];
 
-  @Column({
-    type: 'enum',
-    enum: DiscountType,
-    nullable: true,
-  })
-  discountType: DiscountType;
-
-  @Column({ type: 'timestamp', nullable: true })
-  discountExpiration: Date;
-
-  @Column({ default: false })
-  offer: boolean;
+  /** When false (e.g. dropshipping / made to order), stock is never checked or decremented */
+  @Column({ default: true })
+  trackInventory: boolean;
 
   @Column({ default: 0 })
   numberOfSales: number;
@@ -58,11 +71,8 @@ export class Product {
   @ManyToOne(() => Store, { onDelete: 'CASCADE' })
   store: Store;
 
-  @ManyToOne(() => ProductCategory, (category) => category.products, { nullable: true })
-  category: ProductCategory;
-
-  @ManyToOne(() => Rayon, (rayon) => rayon.products, { nullable: true })
-  rayon: Rayon;
+  @ManyToOne(() => ProductCategory, (category) => category.products, { nullable: true, onDelete: 'SET NULL' })
+  category: ProductCategory | null;
 
   @ManyToOne(() => User)
   creator: User;

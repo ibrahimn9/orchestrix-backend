@@ -24,7 +24,7 @@ export async function newOrderNode(
 
   // We need to re-fetch products to ensure fresh data if needed, 
   // but we can use catalogForPrompt from state if it exists.
-  const products = await productsService.findAll(store.owner, config.configurable.storeId);
+  const products = await productsService.findCatalog(config.configurable.storeId);
 
   const cart: CartItem[] = [...state.cart];
   const deps: CartToolDeps = {

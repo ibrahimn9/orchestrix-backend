@@ -1,4 +1,5 @@
 import {
+  IsInt,
   IsEnum,
   IsUUID,
   IsOptional,
@@ -20,7 +21,7 @@ export class CreateOrderItemDto {
   @IsUUID()
   variantId?: string;
 
-  @IsNumber()
+  @IsInt()
   @Min(1)
   quantity: number;
 }
