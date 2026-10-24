@@ -1,16 +1,18 @@
-import { 
-  Controller, 
-  Get, 
-  Post, 
-  Body, 
-  Patch, 
-  Param, 
-  Delete, 
-  UseGuards, 
-  UseInterceptors, 
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Patch,
+  Param,
+  Delete,
+  UseGuards,
+  UseInterceptors,
   UploadedFile,
   ParseUUIDPipe,
-  ClassSerializerInterceptor
+  ParseArrayPipe,
+  BadRequestException,
+  ClassSerializerInterceptor,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
@@ -18,9 +20,35 @@ import { extname } from 'path';
 import { StoresService } from './stores.service';
 import { CreateStoreDto } from './dto/create-store.dto';
 import { UpdateStoreDto } from './dto/update-store.dto';
+import {
+  CancellationBoundaryDto,
+  StatusConfigDto,
+} from './dto/status-config.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
+import { AdminGuard } from '../admin/guards/admin.guard';
 import { GetUser } from '../auth/decorators/get-user.decorator';
 import { User } from '../users/entities/user.entity';
+import { CleanupUploadOnErrorInterceptor } from '../../utils/upload.utils';
+
+const storeImageUpload = FileInterceptor('image', {
+  storage: diskStorage({
+    destination: './uploads/stores',
+    filename: (req, file, cb) => {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+      cb(null, `${uniqueSuffix}${extname(file.originalname)}`);
+    },
+  }),
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (!file.originalname.match(/\.(jpg|jpeg|png|gif|jfif|webp)$/i)) {
+      return cb(
+        new BadRequestException('Only image files are allowed!'),
+        false,
+      );
+    }
+    cb(null, true);
+  },
+});
 
 @Controller('stores')
 @UseGuards(JwtAuthGuard)
@@ -29,25 +57,11 @@ export class StoresController {
   constructor(private readonly storesService: StoresService) {}
 
   @Post()
-  @UseInterceptors(FileInterceptor('image', {
-    storage: diskStorage({
-      destination: './uploads/stores',
-      filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-        cb(null, `${uniqueSuffix}${extname(file.originalname)}`);
-      },
-    }),
-    fileFilter: (req, file, cb) => {
-      if (!file.originalname.match(/\.(jpg|jpeg|png|gif|jfif|webp)$/i)) {
-        return cb(new Error('Only image files are allowed!'), false);
-      }
-      cb(null, true);
-    },
-  }))
+  @UseInterceptors(storeImageUpload, CleanupUploadOnErrorInterceptor)
   create(
     @Body() createStoreDto: CreateStoreDto,
     @GetUser() user: User,
-    @UploadedFile() file?: Express.Multer.File
+    @UploadedFile() file?: Express.Multer.File,
   ) {
     const imagePath = file ? `/uploads/stores/${file.filename}` : undefined;
     return this.storesService.create(createStoreDto, user, imagePath);
@@ -59,19 +73,24 @@ export class StoresController {
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.storesService.findOne(id);
+  findOne(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
+    return this.storesService.findOneForUser(id, user);
   }
 
   @Get(':id/status-configs')
-  getStatusConfigs(@Param('id', ParseUUIDPipe) id: string) {
+  async getStatusConfigs(
+    @Param('id', ParseUUIDPipe) id: string,
+    @GetUser() user: User,
+  ) {
+    await this.storesService.findOneForUser(id, user);
     return this.storesService.getStatusConfigs(id);
   }
 
   @Post(':id/status-configs')
   updateStatusConfigs(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body() configs: any[],
+    @Body(new ParseArrayPipe({ items: StatusConfigDto, whitelist: true }))
+    configs: StatusConfigDto[],
     @GetUser() user: User,
   ) {
     return this.storesService.updateStatusConfigs(id, configs, user);
@@ -88,33 +107,23 @@ export class StoresController {
   @Patch(':id/cancellation-boundary')
   updateCancellationBoundary(
     @Param('id', ParseUUIDPipe) id: string,
-    @Body('position') position: number | null,
+    @Body() { position }: CancellationBoundaryDto,
     @GetUser() user: User,
   ) {
-    return this.storesService.updateCancellationBoundary(id, position, user);
+    return this.storesService.updateCancellationBoundary(
+      id,
+      position ?? null,
+      user,
+    );
   }
 
   @Patch(':id')
-  @UseInterceptors(FileInterceptor('image', {
-    storage: diskStorage({
-      destination: './uploads/stores',
-      filename: (req, file, cb) => {
-        const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
-        cb(null, `${uniqueSuffix}${extname(file.originalname)}`);
-      },
-    }),
-    fileFilter: (req, file, cb) => {
-      if (!file.originalname.match(/\.(jpg|jpeg|png|gif|jfif|webp)$/i)) {
-        return cb(new Error('Only image files are allowed!'), false);
-      }
-      cb(null, true);
-    },
-  }))
+  @UseInterceptors(storeImageUpload, CleanupUploadOnErrorInterceptor)
   update(
     @Param('id', ParseUUIDPipe) id: string,
     @Body() updateStoreDto: UpdateStoreDto,
     @GetUser() user: User,
-    @UploadedFile() file?: Express.Multer.File
+    @UploadedFile() file?: Express.Multer.File,
   ) {
     const imagePath = file ? `/uploads/stores/${file.filename}` : undefined;
     return this.storesService.update(id, updateStoreDto, user, imagePath);
@@ -126,6 +135,7 @@ export class StoresController {
   }
 
   @Post('seed')
+  @UseGuards(AdminGuard)
   seed() {
     return this.storesService.seedDefaults();
   }

@@ -1,12 +1,19 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, In } from 'typeorm';
-import { Store } from './entities/store.entity';
+import { Repository } from 'typeorm';
+import { Store, WilayaDeliveryConfig } from './entities/store.entity';
 import { Category } from './entities/category.entity';
 import { OrderStatusConfig } from './entities/order-status-config.entity';
 import { User, UserRole } from '../users/entities/user.entity';
 import { CreateStoreDto } from './dto/create-store.dto';
 import { UpdateStoreDto } from './dto/update-store.dto';
+import { StatusConfigDto } from './dto/status-config.dto';
+import { removeUploadedFile } from '../../utils/upload.utils';
 import { OrderStatus } from '../orders/entities/order.entity';
 
 @Injectable()
@@ -20,27 +27,24 @@ export class StoresService {
     private statusConfigsRepository: Repository<OrderStatusConfig>,
   ) {}
 
-  async create(createStoreDto: CreateStoreDto, owner: User, imagePath?: string) {
+  async create(
+    createStoreDto: CreateStoreDto,
+    owner: User,
+    imagePath?: string,
+  ) {
     if (owner.role !== UserRole.STORE_OWNER) {
       throw new ForbiddenException('Only store owners can create stores');
     }
 
-    const { categories, supportedWilayas, deliveryCompanies, ...storeData } = createStoreDto;
-
-    // FormData sends JSON as strings — parse them
-    const parsedWilayas = typeof (supportedWilayas as any) === 'string'
-      ? JSON.parse(supportedWilayas as any)
-      : (supportedWilayas ?? []);
-    const parsedCompanies = typeof (deliveryCompanies as any) === 'string'
-      ? JSON.parse(deliveryCompanies as any)
-      : (deliveryCompanies ?? []);
+    const { categories, supportedWilayas, deliveryCompanies, ...storeData } =
+      createStoreDto;
 
     const store = this.storesRepository.create({
       ...storeData,
       image: imagePath,
       owner,
-      supportedWilayas: parsedWilayas,
-      deliveryCompanies: parsedCompanies,
+      supportedWilayas: this.validateWilayas(supportedWilayas ?? []),
+      deliveryCompanies: deliveryCompanies ?? [],
     });
 
     if (categories && categories.length > 0) {
@@ -48,10 +52,10 @@ export class StoresService {
     }
 
     const savedStore = await this.storesRepository.save(store);
-    
+
     // Seed default status configs
     await this.seedStatusConfigs(savedStore);
-    
+
     return savedStore;
   }
 
@@ -79,7 +83,8 @@ export class StoresService {
     orderBy: 'revenue' | 'createdAt' = 'createdAt',
     orderDir: 'ASC' | 'DESC' = 'DESC',
   ) {
-    const query = this.storesRepository.createQueryBuilder('store')
+    const query = this.storesRepository
+      .createQueryBuilder('store')
       .leftJoinAndSelect('store.owner', 'owner')
       .leftJoinAndSelect('store.categories', 'categories')
       .leftJoinAndSelect('store.operators', 'operators');
@@ -115,46 +120,73 @@ export class StoresService {
     return store;
   }
 
-  async update(id: string, updateStoreDto: UpdateStoreDto, user: User, imagePath?: string) {
+  /** findOne, restricted to the store's owner and its assigned operators. */
+  async findOneForUser(id: string, user: User) {
+    const store = await this.findOne(id);
+    const isOwner = store.owner?.id === user.id;
+    const isOperator =
+      user.role === UserRole.OPERATOR &&
+      store.operators?.some((op) => op.id === user.id);
+    if (!isOwner && !isOperator) {
+      throw new ForbiddenException('You do not have access to this store');
+    }
+    return store;
+  }
+
+  async update(
+    id: string,
+    updateStoreDto: UpdateStoreDto,
+    user: User,
+    imagePath?: string,
+  ) {
     const store = await this.findOne(id);
 
     if (user.role !== UserRole.STORE_OWNER || store.owner.id !== user.id) {
-      throw new ForbiddenException('You do not have permission to update this store');
+      throw new ForbiddenException(
+        'You do not have permission to update this store',
+      );
     }
 
-    const { categories, supportedWilayas, deliveryCompanies, ...storeData } = updateStoreDto;
+    const { categories, supportedWilayas, deliveryCompanies, ...storeData } =
+      updateStoreDto;
 
+    const previousImage = store.image;
     if (imagePath) store.image = imagePath;
 
     Object.assign(store, storeData);
 
     if (supportedWilayas !== undefined) {
-      store.supportedWilayas = typeof (supportedWilayas as any) === 'string'
-        ? JSON.parse(supportedWilayas as any)
-        : supportedWilayas;
+      store.supportedWilayas = this.validateWilayas(supportedWilayas);
     }
 
     if (deliveryCompanies !== undefined) {
-      store.deliveryCompanies = typeof (deliveryCompanies as any) === 'string'
-        ? JSON.parse(deliveryCompanies as any)
-        : deliveryCompanies;
+      store.deliveryCompanies = deliveryCompanies;
     }
 
-    if (categories) {
+    if (categories !== undefined) {
       store.categories = await this.resolveCategories(categories);
     }
 
-    return await this.storesRepository.save(store);
+    const saved = await this.storesRepository.save(store);
+    if (imagePath && previousImage && previousImage !== imagePath) {
+      await removeUploadedFile(previousImage);
+    }
+    return saved;
   }
 
   async remove(id: string, user: User) {
     const store = await this.findOne(id);
 
     if (user.role !== UserRole.STORE_OWNER || store.owner.id !== user.id) {
-      throw new ForbiddenException('You do not have permission to delete this store');
+      throw new ForbiddenException(
+        'You do not have permission to delete this store',
+      );
     }
 
-    return await this.storesRepository.remove(store);
+    const image = store.image;
+    const removed = await this.storesRepository.remove(store);
+    await removeUploadedFile(image);
+    return removed;
   }
 
   async findByOperator(user: User): Promise<Store | null> {
@@ -165,17 +197,42 @@ export class StoresService {
     return operator?.assignedStore || null;
   }
 
-  private async resolveCategories(categoryNames: string[]): Promise<Category[]> {
+  private validateWilayas(wilayas: unknown[]): WilayaDeliveryConfig[] {
+    const isPrice = (v: unknown) =>
+      typeof v === 'number' && Number.isFinite(v) && v >= 0;
+    for (const w of wilayas as any[]) {
+      if (
+        !w ||
+        typeof w !== 'object' ||
+        !Number.isInteger(w.wilayaId) ||
+        w.wilayaId < 1 ||
+        typeof w.wilayaName !== 'string' ||
+        !isPrice(w.homePriceDA) ||
+        !isPrice(w.officePriceDA)
+      ) {
+        throw new BadRequestException(
+          'Each supported wilaya needs wilayaId, wilayaName and non-negative homePriceDA / officePriceDA',
+        );
+      }
+    }
+    return wilayas as WilayaDeliveryConfig[];
+  }
+
+  private async resolveCategories(
+    categoryNames: string[],
+  ): Promise<Category[]> {
     const categories: Category[] = [];
 
     for (const name of categoryNames) {
-      let category = await this.categoriesRepository.findOne({ where: { name } });
-      
+      let category = await this.categoriesRepository.findOne({
+        where: { name },
+      });
+
       if (!category) {
         category = this.categoriesRepository.create({ name, isDefault: false });
         category = await this.categoriesRepository.save(category);
       }
-      
+
       categories.push(category);
     }
 
@@ -184,18 +241,31 @@ export class StoresService {
 
   async seedDefaults() {
     // Seed Categories
-    const defaults = ['Electronics', 'Fashion', 'Grocery', 'Restaurant', 'Pharmacy', 'Beauty'];
+    const defaults = [
+      'Electronics',
+      'Fashion',
+      'Grocery',
+      'Restaurant',
+      'Pharmacy',
+      'Beauty',
+    ];
     for (const name of defaults) {
-      const exists = await this.categoriesRepository.findOne({ where: { name } });
+      const exists = await this.categoriesRepository.findOne({
+        where: { name },
+      });
       if (!exists) {
-        await this.categoriesRepository.save(this.categoriesRepository.create({ name, isDefault: true }));
+        await this.categoriesRepository.save(
+          this.categoriesRepository.create({ name, isDefault: true }),
+        );
       }
     }
 
     // Seed Status Configs for existing stores
     const stores = await this.storesRepository.find();
     for (const store of stores) {
-      const count = await this.statusConfigsRepository.count({ where: { storeId: store.id } });
+      const count = await this.statusConfigsRepository.count({
+        where: { storeId: store.id },
+      });
       if (count === 0) {
         await this.seedStatusConfigs(store);
       }
@@ -218,44 +288,81 @@ export class StoresService {
     return configs;
   }
 
-  async updateStatusConfigs(storeId: string, configs: any[], user: User) {
+  async updateStatusConfigs(
+    storeId: string,
+    configs: StatusConfigDto[],
+    user: User,
+  ) {
     const store = await this.findOne(storeId);
     if (user.role !== UserRole.STORE_OWNER || store.owner.id !== user.id) {
-      throw new ForbiddenException('You do not have permission to update this store');
+      throw new ForbiddenException(
+        'You do not have permission to update this store',
+      );
     }
 
-    // Clear existing and replace (or sync)
-    // For simplicity, we'll sync by key or position
-    await this.statusConfigsRepository.delete({ storeId });
-    
-    const newConfigs = this.statusConfigsRepository.create(configs.map((c, index) => {
-      const { id, ...data } = c;
-      return {
-        ...data,
-        storeId,
-        position: index,
-        // Only include ID if it's not a temporary frontend ID
-        ...(id && !id.startsWith('new-') ? { id } : {}),
-      };
-    }));
+    if (configs.length === 0) {
+      throw new BadRequestException('At least one status is required');
+    }
+    if (new Set(configs.map((c) => c.key)).size !== configs.length) {
+      throw new BadRequestException('Status keys must be unique');
+    }
 
-    return await this.statusConfigsRepository.save(newConfigs);
+    // Replace all configs atomically. Orders reference statuses by key, so ids
+    // are always regenerated (client ids could belong to another store).
+    return await this.statusConfigsRepository.manager.transaction(
+      async (manager) => {
+        const repo = manager.getRepository(OrderStatusConfig);
+        await repo.delete({ storeId });
+        const newConfigs = repo.create(
+          configs.map((c, index) => ({
+            key: c.key,
+            labelEn: c.labelEn,
+            labelFr: c.labelFr,
+            labelAr: c.labelAr,
+            color: c.color,
+            isProblem: c.isProblem,
+            canTransitionFromAnywhere: c.canTransitionFromAnywhere,
+            storeId,
+            position: index,
+          })),
+        );
+        return await repo.save(newConfigs);
+      },
+    );
   }
 
   async resetStatusConfigs(storeId: string, user: User) {
     const store = await this.findOne(storeId);
     if (user.role !== UserRole.STORE_OWNER || store.owner.id !== user.id) {
-      throw new ForbiddenException('You do not have permission to update this store');
+      throw new ForbiddenException(
+        'You do not have permission to update this store',
+      );
     }
 
     await this.statusConfigsRepository.delete({ storeId });
     return await this.seedStatusConfigs(store);
   }
 
-  async updateCancellationBoundary(storeId: string, position: number | null, user: User) {
+  async updateCancellationBoundary(
+    storeId: string,
+    position: number | null,
+    user: User,
+  ) {
     const store = await this.findOne(storeId);
     if (user.role !== UserRole.STORE_OWNER || store.owner.id !== user.id) {
-      throw new ForbiddenException('You do not have permission to update this store');
+      throw new ForbiddenException(
+        'You do not have permission to update this store',
+      );
+    }
+    if (position !== null) {
+      const count = await this.statusConfigsRepository.count({
+        where: { storeId },
+      });
+      if (position > count) {
+        throw new BadRequestException(
+          `Cancellation boundary must be between 0 and ${count}`,
+        );
+      }
     }
     store.cancellationBoundaryPosition = position;
     return await this.storesRepository.save(store);

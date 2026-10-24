@@ -1,4 +1,16 @@
-import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, ManyToOne, ManyToMany, JoinTable, OneToMany, OneToOne } from 'typeorm';
+import {
+  Entity,
+  Column,
+  PrimaryGeneratedColumn,
+  CreateDateColumn,
+  UpdateDateColumn,
+  ManyToOne,
+  ManyToMany,
+  JoinTable,
+  OneToMany,
+  OneToOne,
+} from 'typeorm';
+import { Exclude } from 'class-transformer';
 import { User } from '../../users/entities/user.entity';
 import { Category } from './category.entity';
 import { AiAgent } from '../../ai-agents/entities/ai-agent.entity';
@@ -8,8 +20,8 @@ import { OrderStatusConfig } from './order-status-config.entity';
 export class WilayaDeliveryConfig {
   wilayaId: number;
   wilayaName: string;
-  homePriceDA: number;    // Price for home delivery (DZD)
-  officePriceDA: number;  // Price for office/pickup delivery (DZD)
+  homePriceDA: number; // Price for home delivery (DZD)
+  officePriceDA: number; // Price for office/pickup delivery (DZD)
 }
 
 @Entity('stores')
@@ -57,12 +69,15 @@ export class Store {
   @OneToOne(() => AiAgent, (aiAgent) => aiAgent.store)
   aiAgent: AiAgent;
 
-  @OneToMany(() => OrderStatusConfig, (config) => config.store, { cascade: true })
+  @OneToMany(() => OrderStatusConfig, (config) => config.store, {
+    cascade: true,
+  })
   statusConfigs: OrderStatusConfig[];
 
   @Column({ type: 'varchar', nullable: true })
   shopifyDomain: string | null; // e.g. test-store-gewxrcbd.myshopify.com
 
+  @Exclude() // never serialize the Shopify credential to API clients
   @Column({ type: 'varchar', nullable: true })
   shopifyAccessToken: string | null; // shpat_xxxxx
 

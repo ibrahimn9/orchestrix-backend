@@ -50,7 +50,7 @@ export class User {
   ownedStores: Store[];
 
   @Exclude()
-  @ManyToOne(() => Store, (store) => store.operators, { nullable: true })
+  @ManyToOne(() => Store, (store) => store.operators, { nullable: true, onDelete: 'SET NULL' })
   assignedStore: Store;
 
   @CreateDateColumn()

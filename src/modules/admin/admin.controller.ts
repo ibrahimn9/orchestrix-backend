@@ -9,6 +9,8 @@ import {
   Param,
   UseGuards,
   Query,
+  UseInterceptors,
+  ClassSerializerInterceptor,
 } from '@nestjs/common';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { AdminGuard } from './guards/admin.guard';
@@ -120,6 +122,7 @@ export class AdminController {
   }
 
   @Get('stores')
+  @UseInterceptors(ClassSerializerInterceptor) // strips Shopify tokens from store entities
   async listStores(
     @Query('page') page: number = 1,
     @Query('limit') limit: number = 10,
@@ -131,6 +134,7 @@ export class AdminController {
   }
 
   @Get('stores/:id')
+  @UseInterceptors(ClassSerializerInterceptor) // strips Shopify tokens from store entities
   async getStoreDetail(@Param('id') id: string) {
     const store = await this.storesService.findOne(id);
     const orders = await this.ordersService.findAllAdmin(); // This is inefficient, we should filter in service

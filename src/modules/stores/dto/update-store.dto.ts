@@ -1,47 +1,42 @@
-import { IsString, IsOptional, IsNumber, IsArray } from 'class-validator';
-import { Type, Transform } from 'class-transformer';
-import { WilayaDeliveryConfigDto } from './create-store.dto';
+import { IsString, IsOptional, IsArray, IsNotEmpty } from 'class-validator';
+import { Transform } from 'class-transformer';
+import {
+  WilayaDeliveryConfigDto,
+  parseJsonArray,
+  trimString,
+} from './create-store.dto';
 
 export class UpdateStoreDto {
+  @Transform(trimString)
   @IsString()
+  @IsNotEmpty()
   @IsOptional()
   name?: string;
 
+  @Transform(trimString)
   @IsString()
   @IsOptional()
   location?: string;
 
-  @IsNumber()
-  @IsOptional()
-  @Type(() => Number)
-  revenue?: number;
+  // `revenue` is intentionally not accepted: it is maintained by the orders module.
 
   @IsString()
   @IsOptional()
   workingTime?: string;
 
-  @IsArray()
   @IsOptional()
+  @Transform(parseJsonArray)
+  @IsArray()
+  @IsString({ each: true })
   categories?: string[];
 
-  // Parse JSON string → bypass whitelist-stripping on nested DTOs
   @IsOptional()
-  @Transform(({ value }) => {
-    if (typeof value === 'string') {
-      try { return JSON.parse(value); } catch { return []; }
-    }
-    return value ?? [];
-  })
+  @Transform(parseJsonArray)
+  @IsArray()
   supportedWilayas?: WilayaDeliveryConfigDto[];
 
-  // Parse JSON string from FormData
   @IsOptional()
-  @Transform(({ value }) => {
-    if (typeof value === 'string') {
-      try { return JSON.parse(value); } catch { return []; }
-    }
-    return value ?? [];
-  })
+  @Transform(parseJsonArray)
   @IsArray()
   @IsString({ each: true })
   deliveryCompanies?: string[];
