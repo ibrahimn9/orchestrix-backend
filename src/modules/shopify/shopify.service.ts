@@ -283,7 +283,7 @@ export class ShopifyService {
           },
           financial_status: 'pending',
           fulfillment_status: null,
-          note: `Order from Orchestrix WhatsApp chatbot. Delivery type: ${orchestrixOrder.deliveryType}. Order Number: ${orchestrixOrder.orderNumber}`,
+          note: `Order from Orfaro WhatsApp chatbot. Delivery type: ${orchestrixOrder.deliveryType}. Order Number: ${orchestrixOrder.orderNumber}`,
           tags: 'orchestrix,whatsapp,cod',
         }
       };
