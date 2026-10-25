@@ -50,8 +50,21 @@ export class Customer {
   @Column({ default: 0 })
   totalReturns: number;
 
-  @Column({ default: true })
-  isActive: boolean;
+  // ── Seller notes ──────────────────────────────────────────────────────────
+  /** Private notes, e.g. "prefers evening delivery" */
+  @Column({ type: 'text', nullable: true })
+  notes: string | null;
+
+  /** Free labels such as "VIP" or "grossiste", used to filter the list */
+  @Column({ type: 'jsonb', default: [] })
+  tags: string[];
+
+  /**
+   * Blacklist (common for cash-on-delivery sellers): storefront orders from a
+   * blocked customer are refused. Sellers can still create orders manually.
+   */
+  @Column({ default: false })
+  isBlocked: boolean;
 
   // ── Relations ─────────────────────────────────────────────────────────────
   @ManyToOne(() => Store, { onDelete: 'CASCADE' })

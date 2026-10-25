@@ -10,6 +10,7 @@ import { Repository, DataSource } from 'typeorm';
 import { Order, OrderStatus, DeliveryType } from './entities/order.entity';
 import { OrderItem } from './entities/order-item.entity';
 import { Product, ProductStatus } from '../products/entities/product.entity';
+import { isValidAlgerianPhone, normalizeAlgerianPhone } from '../../utils/phone.utils';
 import { ProductVariant } from '../products/entities/product-variant.entity';
 import { Customer } from '../customers/entities/customer.entity';
 import { Store } from '../stores/entities/store.entity';
@@ -992,18 +993,22 @@ export class OrdersService {
     });
     if (!store) throw new NotFoundException('Store not found');
 
-    // Normalize phone number: remove spaces and convert Algerian format (0799...) to international (213799...)
-    let phone = dto.orderData.customerPhone.replace(/\s+/g, '').trim();
-
-    // Convert Algerian local format (0799973962) to international format (213799973962)
-    if (phone.startsWith('0') && phone.length === 10) {
-      phone = '213' + phone.substring(1);
+    // Same phone rules as the rest of the app: stored as 213XXXXXXXXX
+    if (!isValidAlgerianPhone(dto.orderData.customerPhone)) {
+      throw new BadRequestException('Enter a valid Algerian phone number (e.g. 0555 12 34 56)');
     }
+    const phone = normalizeAlgerianPhone(dto.orderData.customerPhone)!;
 
     // Check if customer exists by phone, create if not
     let customer = await this.customersRepository.findOne({
       where: { phone, storeId: store.id },
     });
+
+    // Blocked customers (repeated refused deliveries...) can't order from the storefront.
+    // The message stays neutral on purpose.
+    if (customer?.isBlocked) {
+      throw new BadRequestException('We could not place this order. Please contact the store.');
+    }
 
     if (!customer) {
       customer = this.customersRepository.create({
@@ -1020,7 +1025,6 @@ export class OrdersService {
         totalOrders: 0,
         totalSpent: 0,
         totalReturns: 0,
-        isActive: true,
       });
       customer = await this.customersRepository.save(customer);
     } else {

@@ -1,3 +1,4 @@
+import { isValidAlgerianPhone } from '../../../../../utils/phone.utils';
 import { AIMessage, SystemMessage, ToolMessage } from '@langchain/core/messages';
 import { ConversationState, ConversationPhase } from '../../state';
 import { ConversationContext } from '../../context';
@@ -93,15 +94,15 @@ export async function customerDetailsNode(
       if (tc.name === 'lookup_customer' || tc.name === 'register_customer') {
         const { phone, name } = tc.args as { phone: string; name?: string };
 
-        // CRITICAL: Validate phone is actually numeric and not a placeholder
-        const isNumeric = /^[0-9+ ]+$/.test(phone) && phone.replace(/\D/g, '').length >= 8;
+        // CRITICAL: must be a real Algerian number (couriers call it), not a placeholder
+        const isNumeric = /^[0-9+ ]+$/.test(phone) && isValidAlgerianPhone(phone);
 
         if (!isNumeric) {
           debugLog?.(`customerDetailsNode: Invalid phone number blocked`, { phone });
           allGeneratedMessages.push(new ToolMessage({
             tool_call_id: tc.id,
             name: tc.name,
-            content: `Error: "${phone}" is not a valid phone number. You MUST ask the user for their actual numeric phone number before calling this tool. DO NOT use placeholders.`
+            content: `Error: "${phone}" is not a valid Algerian phone number (mobiles look like 0555 12 34 56). You MUST ask the user for their actual phone number before calling this tool. DO NOT use placeholders.`
           }));
           continue;
         }
