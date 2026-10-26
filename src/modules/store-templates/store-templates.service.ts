@@ -1,14 +1,23 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { DataSource, IsNull, Not, Repository } from 'typeorm';
+import { randomBytes } from 'crypto';
 import { ConfigService } from '@nestjs/config';
 import { StoreTemplate, TemplateType } from './entities/store-template.entity';
 import { StoreTemplatePreset } from './entities/store-template-preset.entity';
 import { Store } from '../stores/entities/store.entity';
 import { Product, ProductStatus } from '../products/entities/product.entity';
-import { CreateStoreTemplateDto } from './dto/create-store-template.dto';
-import { UpdateStoreTemplateDto } from './dto/update-store-template.dto';
 import { ActivateTemplateDto } from './dto/activate-template.dto';
+import { UpdateStorefrontDto } from './dto/update-storefront.dto';
+import { SaveThemeDto } from './dto/save-theme.dto';
+import { User, UserRole } from '../users/entities/user.entity';
 import OpenAI from 'openai';
 import {
   normalizeSector,
@@ -24,14 +33,29 @@ function ml(en: string, fr: string, ar: string, default_lang: 'en' | 'fr' | 'ar'
   return { en, fr, ar, default_lang };
 }
 
+// Storefront paths that can't be used as a store address
+const RESERVED_SLUGS = new Set(['default', 'preview', 'api', 'admin', 'login', 'invite', 'store', 'stores', 'checkout', 'cart']);
+
+const PRESET_NAMES: Record<TemplateType, string> = {
+  [TemplateType.DEFAULT]: 'Theme',
+  [TemplateType.MANUAL]: 'Custom theme',
+  [TemplateType.AI]: 'AI theme',
+};
+
+/**
+ * Online Store, Shopify-style: each store has a stable address
+ * (`Store.storefrontSlug`), an on/off switch, and a theme library holding one
+ * published theme plus saved ones. Themes come from presets, the visual editor
+ * or the AI generator and are all edited with the same visual editor.
+ */
 @Injectable()
-export class StoreTemplatesService {
+export class StoreTemplatesService implements OnModuleInit {
   private openai: OpenAI;
 
   // Short-lived in-memory cache for AI-generated configs awaiting preview.
   // The dashboard and storefront are different origins (can't share localStorage),
   // so the storefront fetches the config by previewId from a public endpoint.
-  private previewCache = new Map<string, { config: any; expiresAt: number }>();
+  private previewCache = new Map<string, { config: any; expiresAt: number; ownerId: string }>();
   private readonly PREVIEW_TTL_MS = 60 * 60 * 1000; // 1 hour
 
   constructor(
@@ -44,41 +68,20 @@ export class StoreTemplatesService {
     @InjectRepository(Product)
     private readonly productRepository: Repository<Product>,
     private readonly configService: ConfigService,
+    private readonly dataSource: DataSource,
   ) {
     this.openai = new OpenAI({
       apiKey: this.configService.get<string>('OPENAI_API_KEY'),
     });
   }
 
-  async create(sellerId: string, createDto: CreateStoreTemplateDto) {
-    // Optionally deactivate other templates for the same seller
-    if (createDto.isActive !== false) {
-      await this.storeTemplateRepository.update({ sellerId }, { isActive: false });
-    }
-    
-    const template = this.storeTemplateRepository.create({
-      sellerId,
-      ...createDto,
-    });
-    return await this.storeTemplateRepository.save(template);
+  /** Presets live in code: upsert them on boot so edits reach the database. */
+  async onModuleInit() {
+    await this.seedPresets();
   }
 
   async getPresets() {
-    let presets = await this.presetRepository.find();
-    // Always re-seed to ensure we have the latest templates
-    if (presets.length === 0) {
-      await this.seedPresets();
-      presets = await this.presetRepository.find();
-    }
-    return presets;
-  }
-
-  async clearAndReseedPresets() {
-    // Clear all existing presets
-    await this.presetRepository.clear();
-    // Re-seed with new templates
-    await this.seedPresets();
-    return await this.presetRepository.find();
+    return this.presetRepository.find({ order: { name: 'ASC' } });
   }
 
   async seedPresets() {
@@ -465,10 +468,10 @@ export class StoreTemplatesService {
               backgroundColor: '#F9F7F4',
               textColor: '#2C2420',
               features: [
-                { icon: '🌿', title: ml('Natural Ingredients', 'Ingrédients Naturels', 'مكونات طبيعية'), description: ml('100% plant-based', '100% d\'origine végétale', '100% نباتي') },
-                { icon: '♻️', title: ml('Eco-Responsible', 'Éco-responsable', 'صديق للبيئة'), description: ml('Recyclable packaging', 'Emballages recyclables', 'تغليف قابل لإعادة التدوير') },
-                { icon: '✨', title: ml('Visible Results', 'Résultats Visibles', 'نتائج واضحة'), description: ml('Within 7 days of use', 'Dès 7 jours d\'utilisation', 'خلال 7 أيام من الاستخدام') },
-                { icon: '🐰', title: ml('Cruelty-Free', 'Cruelty-Free', 'غير مختبر على الحيوانات'), description: ml('Not tested on animals', 'Non testé sur les animaux', 'غير مختبر على الحيوانات') }
+                { icon: 'leaf', title: ml('Natural Ingredients', 'Ingrédients Naturels', 'مكونات طبيعية'), description: ml('100% plant-based', '100% d\'origine végétale', '100% نباتي') },
+                { icon: 'recycle', title: ml('Eco-Responsible', 'Éco-responsable', 'صديق للبيئة'), description: ml('Recyclable packaging', 'Emballages recyclables', 'تغليف قابل لإعادة التدوير') },
+                { icon: 'sparkles', title: ml('Visible Results', 'Résultats Visibles', 'نتائج واضحة'), description: ml('Within 7 days of use', 'Dès 7 jours d\'utilisation', 'خلال 7 أيام من الاستخدام') },
+                { icon: 'heart', title: ml('Cruelty-Free', 'Cruelty-Free', 'غير مختبر على الحيوانات'), description: ml('Not tested on animals', 'Non testé sur les animaux', 'غير مختبر على الحيوانات') }
               ],
               button: {
                 text: ml('Learn More', 'En savoir plus', 'اعرف المزيد'),
@@ -670,7 +673,7 @@ export class StoreTemplatesService {
               animation: 'fade-up',
               showTrust: true,
               trustElements: [
-                ml('⭐ 4.9/5', '⭐ 4.9/5', '⭐ 4.9/5'),
+                ml('Rated 4.9/5', 'Noté 4.9/5', 'تقييم 4.9/5'),
                 ml('500+ Clients', '500+ Clients', '500+ عميل'),
                 ml('Handmade', 'Fait Main', 'صنع يدوي')
               ]
@@ -1461,9 +1464,9 @@ export class StoreTemplatesService {
               animation: 'fade-slide',
               showFeatures: true,
               features: [
-                ml('🌾 Local Ingredients', '🌾 Ingrédients Locaux', '🌾 مكونات محلية'),
-                ml('👨‍🍳 Handmade', '👨‍🍳 Fait Main', '👨‍🍳 صنع يدوي'),
-                ml('🚚 Fast Delivery', '🚚 Livraison Rapide', '🚚 توصيل سريع')
+                ml('Local Ingredients', 'Ingrédients Locaux', 'مكونات محلية'),
+                ml('Handmade', 'Fait Main', 'صنع يدوي'),
+                ml('Fast Delivery', 'Livraison Rapide', 'توصيل سريع')
               ]
             },
             {
@@ -1572,19 +1575,19 @@ export class StoreTemplatesService {
               textColor: '#370617',
               cards: [
                 {
-                  icon: '🥖',
+                  icon: 'leaf',
                   title: ml('Local Ingredients', 'Ingrédients Locaux', 'مكونات محلية'),
                   description: ml('Selected from regional producers', 'Sélectionnés auprès de producteurs de la région', 'مختارة من منتجي المنطقة'),
                   image: 'https://images.unsplash.com/photo-1509440159596-0249088772ff?auto=format&fit=crop&w=400&q=80'
                 },
                 {
-                  icon: '👨‍🍳',
+                  icon: 'hand',
                   title: ml('Artisan Craftsmanship', 'Savoir-Faire Artisanal', 'حرفية فنية'),
                   description: ml('Traditional preparation by our chefs', 'Préparation traditionnelle par nos chefs', 'تحضير تقليدي من قبل طهاتنا'),
                   image: 'https://images.unsplash.com/photo-1577219491135-ce391730fb2c?auto=format&fit=crop&w=400&q=80'
                 },
                 {
-                  icon: '🚚',
+                  icon: 'truck',
                   title: ml('Guaranteed Freshness', 'Fraîcheur Garantie', 'نضارة مضمونة'),
                   description: ml('Express delivery within 24h', 'Livraison express sous 24h', 'توصيل سريع خلال 24 ساعة'),
                   image: 'https://images.unsplash.com/photo-1606787620819-8bdf0c44c293?auto=format&fit=crop&w=400&q=80'
@@ -1607,91 +1610,225 @@ export class StoreTemplatesService {
     }
   }
 
+  // ── Public storefront ──────────────────────────────────────────────────────
+
+  /** Public: what the storefront needs to render a store. Never leaks owner data. */
   async findBySlug(slug: string) {
-    // First try to find by actual slug field
-    let template = await this.storeTemplateRepository.findOne({
-      where: { slug, isActive: true },
-      relations: ['store'],
-    });
-
-    // Fallback to sellerId for backwards compatibility
-    if (!template) {
-      template = await this.storeTemplateRepository.findOne({
-        where: { sellerId: slug, isActive: true },
-        relations: ['store'],
-      });
+    let store = await this.storeRepository.findOne({ where: { storefrontSlug: slug } });
+    if (!store) {
+      // Addresses created before they moved to the store lived on the template
+      const legacy = await this.storeTemplateRepository.findOne({ where: { slug }, relations: ['store'] });
+      if (legacy?.store && !legacy.store.storefrontSlug) store = legacy.store;
+    }
+    if (!store) throw new NotFoundException({ message: 'Store not found', code: 'STORE_NOT_FOUND' });
+    if (!store.storefrontEnabled) {
+      throw new NotFoundException({ message: 'This store is currently unavailable', code: 'STORE_OFFLINE' });
     }
 
-    if (!template) {
-      throw new NotFoundException(`Active store template not found for slug: ${slug}`);
-    }
+    const template = await this.storeTemplateRepository.findOne({ where: { storeId: store.id, isActive: true } });
+    if (!template) throw new NotFoundException({ message: 'Store not found', code: 'STORE_NOT_FOUND' });
 
-    // Return template with store info for supportedWilayas
-    const result: any = {
-      id: template.id,
-      sellerId: template.sellerId,
-      storeId: template.storeId,
-      slug: template.slug,
+    return {
+      storeId: store.id,
+      slug,
       defaultLanguage: template.defaultLanguage,
-      type: template.type,
-      templateId: template.templateId,
-      presetId: template.presetId,
       config: template.config,
-      aiAnswers: template.aiAnswers,
-      isActive: template.isActive,
-      createdAt: template.createdAt,
-      updatedAt: template.updatedAt,
-      store: template.store,
-      storeInfo: template.store ? {
-        id: template.store.id,
-        name: template.store.name,
-        supportedWilayas: template.store.supportedWilayas || [],
-      } : null,
+      storeInfo: {
+        id: store.id,
+        name: store.name,
+        supportedWilayas: store.supportedWilayas || [],
+      },
     };
-
-    return result;
-  }
-  
-  async findOne(id: string) {
-    const template = await this.storeTemplateRepository.findOne({ where: { id } });
-    if (!template) {
-      throw new NotFoundException('Template not found');
-    }
-    return template;
   }
 
-  async findAllBySeller(sellerId: string) {
-    return await this.storeTemplateRepository.find({
-      where: { sellerId },
-      order: { createdAt: 'DESC' },
+  // ── Online Store (owner) ───────────────────────────────────────────────────
+
+  /** Address, on/off switch, published theme (with config) and the theme library. */
+  async getStorefront(user: User, storeId: string) {
+    const store = await this.ownedStore(user, storeId);
+    const slug = await this.ensureStoreSlug(store);
+    const themes = await this.storeTemplateRepository.find({
+      where: { storeId },
+      order: { updatedAt: 'DESC' },
     });
+    const published = themes.find((t) => t.isActive) ?? null;
+    return {
+      slug,
+      enabled: store.storefrontEnabled,
+      published: published ? { ...this.presentTheme(published), config: published.config } : null,
+      library: themes.filter((t) => !t.isActive).map((t) => this.presentTheme(t)),
+    };
   }
 
-  async update(id: string, sellerId: string, updateDto: UpdateStoreTemplateDto) {
-    const template = await this.findOne(id);
-    
-    // Ensure the seller owns the template
-    if (template.sellerId !== sellerId) {
-      throw new NotFoundException('Template not found');
+  async updateStorefront(user: User, storeId: string, dto: UpdateStorefrontDto) {
+    const store = await this.ownedStore(user, storeId);
+    if (dto.slug !== undefined && dto.slug !== store.storefrontSlug) {
+      if (RESERVED_SLUGS.has(dto.slug)) {
+        throw new BadRequestException('This address is reserved. Choose another one.');
+      }
+      const taken = await this.isSlugTaken(dto.slug, store.id);
+      if (taken) throw new ConflictException('This address is already taken. Choose another one.');
+      store.storefrontSlug = dto.slug;
     }
-
-    if (updateDto.isActive) {
-      // Deactivate all other templates
-      await this.storeTemplateRepository.update({ sellerId }, { isActive: false });
-    }
-
-    Object.assign(template, updateDto);
-    return await this.storeTemplateRepository.save(template);
+    if (dto.enabled !== undefined) store.storefrontEnabled = dto.enabled;
+    await this.storeRepository.save(store);
+    return { slug: store.storefrontSlug, enabled: store.storefrontEnabled };
   }
 
-  async remove(id: string, sellerId: string) {
-    const template = await this.findOne(id);
-    if (template.sellerId !== sellerId) {
-      throw new NotFoundException('Template not found');
-    }
-    return await this.storeTemplateRepository.remove(template);
+  /** One theme with its config (to customize a library theme). */
+  async getTheme(user: User, id: string) {
+    const theme = await this.ownedTheme(user, id);
+    return { ...this.presentTheme(theme), config: theme.config };
   }
-  
+
+  /** Save edits from the visual editor. Doesn't change which theme is live. */
+  async saveTheme(user: User, id: string, dto: SaveThemeDto) {
+    const theme = await this.ownedTheme(user, id);
+    const language = dto.defaultLanguage ?? (theme.defaultLanguage as 'en' | 'fr' | 'ar');
+    this.normalizeMultilingual(dto.config, language);
+    theme.config = this.validateConfig(dto.config);
+    theme.defaultLanguage = language;
+    if (dto.name) theme.name = dto.name;
+    const saved = await this.storeTemplateRepository.save(theme);
+    return { ...this.presentTheme(saved), config: saved.config };
+  }
+
+  /** Make a library theme the live one (the store address doesn't change). */
+  async publishTheme(user: User, id: string) {
+    const theme = await this.ownedTheme(user, id);
+    await this.dataSource.transaction(async (manager) => {
+      await manager.update(StoreTemplate, { storeId: theme.storeId, isActive: true }, { isActive: false });
+      await manager.update(StoreTemplate, { id: theme.id }, { isActive: true });
+    });
+    return this.getStorefront(user, theme.storeId);
+  }
+
+  async removeTheme(user: User, id: string) {
+    const theme = await this.ownedTheme(user, id);
+    if (theme.isActive) {
+      throw new ConflictException('This theme is live. Publish another theme before deleting it.');
+    }
+    await this.storeTemplateRepository.delete(theme.id);
+    return { id };
+  }
+
+  /** Cache a theme's config so the storefront can preview it (library themes). */
+  async previewTheme(user: User, id: string) {
+    const theme = await this.ownedTheme(user, id);
+    return { previewId: this.storePreviewConfig(theme.config, user.id) };
+  }
+
+  private presentTheme(theme: StoreTemplate) {
+    const sections: any[] = theme.config?.sections ?? [];
+    const hero = sections.find((s) => s?.type === 'hero');
+    return {
+      id: theme.id,
+      name: theme.name || PRESET_NAMES[theme.type] || 'Theme',
+      type: theme.type,
+      presetId: theme.presetId,
+      defaultLanguage: theme.defaultLanguage,
+      published: theme.isActive,
+      thumbnail: hero?.backgroundImage || hero?.image || null,
+      colors: {
+        primary: theme.config?.colors?.primary ?? null,
+        background: theme.config?.colors?.background ?? null,
+      },
+      createdAt: theme.createdAt,
+      updatedAt: theme.updatedAt,
+    };
+  }
+
+  /**
+   * New themes go live only when the store has none yet; otherwise they land
+   * in the library so the live store never changes without the seller's say.
+   */
+  private async addTheme(store: Store, data: Partial<StoreTemplate>) {
+    const slug = await this.ensureStoreSlug(store);
+    const hasPublished = await this.storeTemplateRepository.exist({ where: { storeId: store.id, isActive: true } });
+    const saved = await this.storeTemplateRepository.save(
+      this.storeTemplateRepository.create({
+        ...data,
+        sellerId: store.owner.id,
+        storeId: store.id,
+        slug: null,
+        isActive: !hasPublished,
+      }),
+    );
+    return { ...this.presentTheme(saved), url: `/${slug}` };
+  }
+
+  private validateConfig(config: unknown) {
+    try {
+      return validateAiTemplateConfig(config);
+    } catch (error: any) {
+      const issue = error?.issues?.[0];
+      const where = issue?.path?.length ? ` (${issue.path.join('.')})` : '';
+      throw new BadRequestException(`Invalid theme: ${issue?.message ?? 'unexpected format'}${where}`);
+    }
+  }
+
+  /** Give the store an address on first use: its name, or a short random suffix when taken. */
+  private async ensureStoreSlug(store: Store): Promise<string> {
+    if (store.storefrontSlug) return store.storefrontSlug;
+
+    const legacy = await this.storeTemplateRepository.findOne({
+      where: { storeId: store.id, slug: Not(IsNull()) },
+      order: { isActive: 'DESC', updatedAt: 'DESC' },
+    });
+    let slug = legacy?.slug && !(await this.isSlugTaken(legacy.slug, store.id)) ? legacy.slug : null;
+
+    if (!slug) {
+      const base = this.slugify(store.name);
+      slug = !RESERVED_SLUGS.has(base) && !(await this.isSlugTaken(base, store.id)) ? base : null;
+      while (!slug) {
+        const candidate = `${base}-${randomBytes(3).toString('hex').slice(0, 4)}`;
+        if (!(await this.isSlugTaken(candidate, store.id))) slug = candidate;
+      }
+    }
+
+    store.storefrontSlug = slug;
+    await this.storeRepository.update(store.id, { storefrontSlug: slug });
+    return slug;
+  }
+
+  private async isSlugTaken(slug: string, exceptStoreId: string) {
+    const [byStore, byLegacy] = await Promise.all([
+      this.storeRepository.exist({ where: { storefrontSlug: slug, id: Not(exceptStoreId) } }),
+      this.storeTemplateRepository.exist({ where: { slug, storeId: Not(exceptStoreId) } }),
+    ]);
+    return byStore || byLegacy;
+  }
+
+  private slugify(name: string) {
+    const base = (name || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s-]/g, '')
+      .trim()
+      .replace(/[\s-]+/g, '-')
+      .slice(0, 40)
+      .replace(/^-|-$/g, '');
+    // Arabic-only names leave nothing behind
+    return base.length >= 3 ? base : `store${base ? `-${base}` : ''}`;
+  }
+
+  private async ownedStore(user: User, storeId: string, relations: string[] = []) {
+    const store = await this.storeRepository.findOne({ where: { id: storeId }, relations: ['owner', ...relations] });
+    if (!store) throw new NotFoundException('Store not found');
+    if (store.owner?.id !== user.id && user.role !== UserRole.ADMIN) {
+      throw new ForbiddenException('Only the store owner can manage the online store');
+    }
+    return store;
+  }
+
+  private async ownedTheme(user: User, id: string) {
+    const theme = await this.storeTemplateRepository.findOne({ where: { id } });
+    if (!theme?.storeId) throw new NotFoundException('Theme not found');
+    await this.ownedStore(user, theme.storeId);
+    return theme;
+  }
+
   /**
    * Generate a full storefront config with GPT-4o-mini from the seller's
    * onboarding answers. Returns a validated config (Zod) with all image keys
@@ -1780,7 +1917,7 @@ export class StoreTemplatesService {
 
     // Cache the config so the storefront (different origin) can fetch it for a
     // live preview by id.
-    const previewId = this.storePreviewConfig(config);
+    const previewId = this.storePreviewConfig(config, sellerId);
 
     return {
       type: TemplateType.AI,
@@ -1791,15 +1928,16 @@ export class StoreTemplatesService {
   }
 
   /** Store a config in the preview cache and return its id. Prunes expired entries. */
-  private storePreviewConfig(config: any): string {
+  private storePreviewConfig(config: any, ownerId: string): string {
     const now = Date.now();
     // Prune expired entries opportunistically.
     for (const [key, val] of this.previewCache) {
       if (val.expiresAt <= now) this.previewCache.delete(key);
     }
-    const previewId = `prev_${now.toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const previewId = `prev_${randomBytes(16).toString('hex')}`;
     this.previewCache.set(previewId, {
       config,
+      ownerId,
       expiresAt: now + this.PREVIEW_TTL_MS,
     });
     return previewId;
@@ -2148,7 +2286,7 @@ Return ONLY the JSON object. No markdown, no commentary.`;
    * default language, then saves & activates it like the preset flow.
    */
   async activateAiTemplate(
-    sellerId: string,
+    user: User,
     params: {
       storeId: string;
       config: any;
@@ -2157,37 +2295,17 @@ Return ONLY the JSON object. No markdown, no commentary.`;
     },
   ) {
     const { storeId, config, aiAnswers, defaultLanguage } = params;
-
-    const store = await this.storeRepository.findOne({
-      where: { id: storeId },
-      relations: ['owner'],
-    });
-    if (!store || store.owner?.id !== sellerId) {
-      throw new NotFoundException('Store not found');
-    }
+    const store = await this.ownedStore(user, storeId);
 
     // Re-validate before persisting (never trust client-sent config blindly).
     this.normalizeMultilingual(config, defaultLanguage);
-    const validConfig = validateAiTemplateConfig(config);
-
-    const slug = this.generateSlug(store.name);
-
-    // Deactivate existing active templates for this seller.
-    await this.storeTemplateRepository.update({ sellerId }, { isActive: false });
-
-    const template = this.storeTemplateRepository.create({
-      sellerId,
-      storeId,
-      slug,
+    return this.addTheme(store, {
+      name: PRESET_NAMES[TemplateType.AI],
       defaultLanguage,
       type: TemplateType.AI,
-      config: validConfig,
+      config: this.validateConfig(config),
       aiAnswers,
-      isActive: true,
     });
-
-    const saved = await this.storeTemplateRepository.save(template);
-    return { ...saved, url: `/${slug}` };
   }
 
   // ── MANUAL TEMPLATE (Type 2 — visual editor) ───────────────────────────────
@@ -2197,17 +2315,8 @@ Return ONLY the JSON object. No markdown, no commentary.`;
    * name and (when present) the store's image as logo. Also caches it so the
    * seller can immediately preview a blank store.
    */
-  async getBlankManualTemplate(sellerId: string, storeId?: string) {
-    let store: Store | null = null;
-    if (storeId) {
-      store = await this.storeRepository.findOne({
-        where: { id: storeId },
-        relations: ['owner'],
-      });
-      if (store && store.owner?.id !== sellerId) {
-        throw new NotFoundException('Store not found');
-      }
-    }
+  async getBlankManualTemplate(user: User, storeId: string) {
+    const store = await this.ownedStore(user, storeId);
 
     const config = buildBlankTemplateConfig(store?.name || 'My Store');
 
@@ -2220,7 +2329,7 @@ Return ONLY the JSON object. No markdown, no commentary.`;
         : `${imageBaseUrl}${store.image}`;
     }
 
-    const previewId = this.storePreviewConfig(config);
+    const previewId = this.storePreviewConfig(config, user.id);
     return { type: TemplateType.MANUAL, config, previewId };
   }
 
@@ -2228,14 +2337,14 @@ Return ONLY the JSON object. No markdown, no commentary.`;
    * Update the live preview cache for an existing previewId (used while the
    * seller edits, so a reload of the iframe shows the latest config).
    */
-  updatePreviewConfig(previewId: string, config: any): { previewId: string } {
+  updatePreviewConfig(user: User, previewId: string, config: any): { previewId: string } {
     const entry = this.previewCache.get(previewId);
-    // Allow refreshing an existing entry, or (re)create if expired/missing.
+    if (entry && entry.ownerId !== user.id) throw new NotFoundException('Preview not found');
     this.previewCache.set(previewId, {
       config,
+      ownerId: user.id,
       expiresAt: Date.now() + this.PREVIEW_TTL_MS,
     });
-    void entry;
     return { previewId };
   }
 
@@ -2244,62 +2353,31 @@ Return ONLY the JSON object. No markdown, no commentary.`;
    * activates this one.
    */
   async activateManualTemplate(
-    sellerId: string,
+    user: User,
     params: {
       storeId: string;
       config: any;
       defaultLanguage: 'en' | 'fr' | 'ar';
+      name?: string;
     },
   ) {
-    const { storeId, config, defaultLanguage } = params;
+    const { storeId, config, defaultLanguage, name } = params;
+    const store = await this.ownedStore(user, storeId);
 
-    const store = await this.storeRepository.findOne({
-      where: { id: storeId },
-      relations: ['owner'],
-    });
-    if (!store || store.owner?.id !== sellerId) {
-      throw new NotFoundException('Store not found');
-    }
-
-    // Re-validate before persisting (never trust client-sent config blindly).
     this.normalizeMultilingual(config, defaultLanguage);
-    const validConfig = validateAiTemplateConfig(config);
-
-    const slug = this.generateSlug(store.name);
-
-    await this.storeTemplateRepository.update({ sellerId }, { isActive: false });
-
-    const template = this.storeTemplateRepository.create({
-      sellerId,
-      storeId,
-      slug,
+    return this.addTheme(store, {
+      name: name || PRESET_NAMES[TemplateType.MANUAL],
       defaultLanguage,
       type: TemplateType.MANUAL,
-      config: validConfig,
-      isActive: true,
+      config: this.validateConfig(config),
     });
-
-    const saved = await this.storeTemplateRepository.save(template);
-    return { ...saved, url: `/${slug}` };
   }
 
-  async activateTemplateWithAI(sellerId: string, dto: ActivateTemplateDto) {
+  async activateTemplateWithAI(user: User, dto: ActivateTemplateDto) {
     const { storeId, presetId, defaultLanguage } = dto;
 
     // 1. Fetch the store with categories
-    const store = await this.storeRepository.findOne({
-      where: { id: storeId },
-      relations: ['categories', 'owner'],
-    });
-
-    if (!store) {
-      throw new NotFoundException('Store not found');
-    }
-
-    // Verify the seller owns this store
-    if (store.owner.id !== sellerId) {
-      throw new NotFoundException('Store not found');
-    }
+    const store = await this.ownedStore(user, storeId, ['categories']);
 
     // 2. Fetch the store's products
     const products = await this.productRepository.find({
@@ -2347,30 +2425,14 @@ Return ONLY the JSON object. No markdown, no commentary.`;
       store.image, // store's uploaded image (relative path) for logo/about
     );
 
-    // 8. Generate unique slug
-    const slug = this.generateSlug(store.name);
-
-    // 9. Deactivate any existing active templates for this seller
-    await this.storeTemplateRepository.update({ sellerId }, { isActive: false });
-
-    // 10. Create and save the new template
-    const template = this.storeTemplateRepository.create({
-      sellerId,
-      storeId,
-      slug,
+    // 8. Add it to the store's themes (published if the store has none yet)
+    return this.addTheme(store, {
+      name: preset.name,
       defaultLanguage,
       type: TemplateType.DEFAULT,
       presetId,
       config: personalizedConfig,
-      isActive: true,
     });
-
-    const savedTemplate = await this.storeTemplateRepository.save(template);
-
-    return {
-      ...savedTemplate,
-      url: `/${slug}`,
-    };
   }
 
   private extractTextFields(config: any): string[] {
@@ -2665,30 +2727,5 @@ IMPORTANT: Return ONLY valid JSON in this exact format, no markdown code blocks:
     }
 
     return config;
-  }
-
-  private generateSlug(storeName: string): string {
-    // Convert to lowercase, remove special chars, replace spaces with hyphens
-    const baseSlug = storeName
-      .toLowerCase()
-      .normalize('NFD')
-      .replace(/[\u0300-\u036f]/g, '') // Remove diacritics
-      .replace(/[^a-z0-9\s-]/g, '') // Remove special chars
-      .replace(/\s+/g, '-') // Replace spaces with hyphens
-      .replace(/-+/g, '-') // Remove multiple hyphens
-      .substring(0, 50) // Limit length
-      .replace(/^-|-$/g, ''); // Remove leading/trailing hyphens
-
-    // Add a short random suffix to ensure uniqueness
-    const suffix = Math.random().toString(36).substring(2, 8);
-    return `${baseSlug}-${suffix}`;
-  }
-
-  async getActiveTemplate(sellerId: string, storeId?: string) {
-    const where: any = { sellerId, isActive: true };
-    if (storeId) {
-      where.storeId = storeId;
-    }
-    return await this.storeTemplateRepository.findOne({ where });
   }
 }

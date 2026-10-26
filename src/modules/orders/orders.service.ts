@@ -992,6 +992,9 @@ export class OrdersService {
       relations: ['owner'],
     });
     if (!store) throw new NotFoundException('Store not found');
+    if (!store.storefrontEnabled) {
+      throw new BadRequestException('This store is not taking online orders right now.');
+    }
 
     // Same phone rules as the rest of the app: stored as 213XXXXXXXXX
     if (!isValidAlgerianPhone(dto.orderData.customerPhone)) {

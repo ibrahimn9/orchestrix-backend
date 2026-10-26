@@ -74,6 +74,14 @@ export class Store {
   })
   statusConfigs: OrderStatusConfig[];
 
+  /** Online Store address: <storefront host>/<storefrontSlug>. Stays the same when the theme changes. */
+  @Column({ type: 'varchar', unique: true, nullable: true })
+  storefrontSlug: string | null;
+
+  /** Online Store switch: when off the storefront shows an "unavailable" page and refuses orders. */
+  @Column({ default: true })
+  storefrontEnabled: boolean;
+
   @Column({ type: 'varchar', nullable: true })
   shopifyDomain: string | null; // e.g. test-store-gewxrcbd.myshopify.com
 

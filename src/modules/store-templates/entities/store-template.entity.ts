@@ -27,8 +27,13 @@ export class StoreTemplate {
   @JoinColumn({ name: 'storeId' })
   store: Store;
 
+  /** Legacy: storefront addresses now live on the store (`Store.storefrontSlug`). */
   @Column({ type: 'varchar', unique: true, nullable: true })
-  slug: string;
+  slug: string | null;
+
+  /** Theme name shown in the theme library (preset name, "Custom theme", ...). */
+  @Column({ type: 'varchar', nullable: true })
+  name: string | null;
 
   @Column({ type: 'varchar', default: 'fr' })
   defaultLanguage: string;
@@ -51,6 +56,7 @@ export class StoreTemplate {
   @Column({ type: 'jsonb', nullable: true })
   aiAnswers: any;
 
+  /** The store's published (live) theme. At most one per store. */
   @Column({ default: true })
   isActive: boolean;
 

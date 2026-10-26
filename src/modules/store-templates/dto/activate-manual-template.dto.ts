@@ -1,4 +1,4 @@
-import { IsString, IsIn, IsUUID, IsObject } from 'class-validator';
+import { IsString, IsIn, IsUUID, IsObject, IsOptional, MaxLength } from 'class-validator';
 
 export class ActivateManualTemplateDto {
   @IsUUID()
@@ -11,4 +11,9 @@ export class ActivateManualTemplateDto {
   @IsString()
   @IsIn(['en', 'fr', 'ar'])
   defaultLanguage: 'en' | 'fr' | 'ar';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  name?: string;
 }

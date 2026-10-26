@@ -42,6 +42,9 @@ import { StorefrontEventsModule } from './modules/storefront-events/storefront-e
         database: configService.get<string>('DATABASE_NAME'),
         entities: [__dirname + '/**/*.entity{.ts,.js}'],
         synchronize: true, // Be careful in production
+        // Columns are "timestamp without time zone": the DB session must use the
+        // server's zone, or DB-set dates (createdAt/updatedAt) read back shifted.
+        extra: { options: `-c timezone=${Intl.DateTimeFormat().resolvedOptions().timeZone}` },
       }),
     }),
     MailModule,
