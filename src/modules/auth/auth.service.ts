@@ -1,6 +1,7 @@
 import { Injectable, UnauthorizedException, ConflictException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { UsersService } from '@/modules/users/users.service';
+import { accessDeniedReason, UsersService } from '@/modules/users/users.service';
+import { User } from '@/modules/users/entities/user.entity';
 import * as bcrypt from 'bcryptjs';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
@@ -39,6 +40,17 @@ export class AuthService {
       throw new UnauthorizedException('Invalid credentials');
     }
 
+    const denied = accessDeniedReason(user);
+    if (denied) {
+      throw new UnauthorizedException(denied);
+    }
+
+    return this.createSession(user);
+  }
+
+  /** Signs a token and records the login (shown as "last active" on the members page). */
+  async createSession(user: User) {
+    await this.usersService.update(user.id, { lastLoginAt: new Date() });
     const payload = { sub: user.id, email: user.email, role: user.role };
     return {
       access_token: await this.jwtService.signAsync(payload),

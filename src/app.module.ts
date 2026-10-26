@@ -7,6 +7,7 @@ import { AuthModule } from './modules/auth/auth.module';
 import { UsersModule } from './modules/users/users.module';
 import { StoresModule } from './modules/stores/stores.module';
 import { MembersModule } from './modules/members/members.module';
+import { MailModule } from './modules/mail/mail.module';
 import { ProductsModule } from './modules/products/products.module';
 import { CustomersModule } from './modules/customers/customers.module';
 import { OrdersModule } from './modules/orders/orders.module';
@@ -43,6 +44,7 @@ import { StorefrontEventsModule } from './modules/storefront-events/storefront-e
         synchronize: true, // Be careful in production
       }),
     }),
+    MailModule,
     AuthModule,
     UsersModule,
     StoresModule,

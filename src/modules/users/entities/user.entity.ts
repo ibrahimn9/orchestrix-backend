@@ -45,6 +45,9 @@ export class User {
   @Column({ type: 'timestamp', nullable: true })
   blockedUntil: Date;
 
+  @Column({ type: 'timestamp', nullable: true })
+  lastLoginAt: Date | null;
+
   @Exclude()
   @OneToMany(() => Store, (store) => store.owner)
   ownedStores: Store[];

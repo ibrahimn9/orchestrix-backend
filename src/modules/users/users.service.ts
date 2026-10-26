@@ -3,6 +3,17 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { User, UserRole } from './entities/user.entity';
 
+/** Why a user may not sign in, or null if they can. Admin blocks can expire. */
+export function accessDeniedReason(user: Pick<User, 'isActive' | 'isBlocked' | 'blockedUntil'>): string | null {
+  if (user.isBlocked && (!user.blockedUntil || new Date(user.blockedUntil) > new Date())) {
+    return 'This account has been blocked. Contact Orfaro support.';
+  }
+  if (!user.isActive) {
+    return 'This account has been deactivated. Contact the store owner.';
+  }
+  return null;
+}
+
 @Injectable()
 export class UsersService {
   constructor(
@@ -20,11 +31,13 @@ export class UsersService {
     return this.findById(id);
   }
 
+  /** Case-insensitive, since emails were stored as typed before invitations lowercased them. */
   async findByEmail(email: string): Promise<User | null> {
-    return this.usersRepository.findOne({
-      where: { email },
-      select: ['id', 'email', 'password', 'firstName', 'lastName', 'role'],
-    });
+    return this.usersRepository
+      .createQueryBuilder('user')
+      .addSelect('user.password')
+      .where('LOWER(user.email) = LOWER(:email)', { email: email.trim() })
+      .getOne();
   }
 
   async findById(id: string): Promise<User | null> {
