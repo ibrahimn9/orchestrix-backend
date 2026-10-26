@@ -14,6 +14,14 @@ export class StoreTemplatePreset {
   @Column()
   previewImage: string;
 
+  /** Gallery description in each language */
+  @Column({ type: 'jsonb', nullable: true })
+  descriptions: { en: string; fr: string; ar: string } | null;
+
+  /** Order in the gallery */
+  @Column({ type: 'int', default: 0 })
+  position: number;
+
   @Column({ type: 'jsonb' })
   config: any;
 }

@@ -17,6 +17,20 @@ export function buildBlankTemplateConfig(storeName: string): any {
     currency: 'DZD',
     layout: 'modern',
 
+    // Design tokens (see the storefront's theme/theme.ts)
+    style: {
+      radius: 'md',
+      buttonShape: 'rounded',
+      buttonStyle: 'solid',
+      buttonCase: 'none',
+      cardStyle: 'plain',
+      density: 'comfortable',
+      container: 'standard',
+      headingCase: 'none',
+      headingWeight: 700,
+      headingTracking: 'tight',
+    },
+
     colors: {
       primary: '#1A1A1A',
       primaryDark: '#000000',
@@ -82,7 +96,7 @@ export function buildBlankTemplateConfig(storeName: string): any {
     },
 
     header: {
-      layout: 'left-logo',
+      layout: 'classic',
       sticky: true,
       transparent: false,
       transparentOverHero: false,
@@ -124,7 +138,7 @@ export function buildBlankTemplateConfig(storeName: string): any {
       {
         type: 'hero',
         visible: true,
-        layout: 'minimal-centered',
+        layout: 'minimal',
         height: 'large',
         heading: ml(
           `Welcome to ${storeName || 'our store'}`,
@@ -163,7 +177,7 @@ export function buildBlankTemplateConfig(storeName: string): any {
         description: ml('', '', ''),
         columns: { mobile: 2, tablet: 3, desktop: 4 },
         count: 8,
-        cardStyle: 'minimal',
+        cardStyle: 'standard',
         imageRatio: 'portrait',
         showVendor: false,
         showPrice: true,
@@ -181,7 +195,7 @@ export function buildBlankTemplateConfig(storeName: string): any {
         type: 'categories',
         visible: true,
         heading: ml('Browse by Category', 'Parcourir par Catégorie', 'تصفح حسب الفئة'),
-        layout: 'grid',
+        layout: 'tiles',
         columns: { mobile: 2, tablet: 3, desktop: 4 },
         style: 'minimal',
         imageRatio: 'square',

@@ -27,13 +27,18 @@ import { ActivateManualTemplateDto } from './dto/activate-manual-template.dto';
 import { UpdatePreviewDto } from './dto/update-preview.dto';
 import { StorefrontQueryDto, UpdateStorefrontDto } from './dto/update-storefront.dto';
 import { SaveThemeDto } from './dto/save-theme.dto';
+import { BrowseImagesDto } from './dto/browse-images.dto';
+import { ImageLibraryService } from './images/image-library.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { GetUser } from '../auth/decorators/get-user.decorator';
 import { User, UserRole } from '../users/entities/user.entity';
 
 @Controller('store-templates')
 export class StoreTemplatesController {
-  constructor(private readonly storeTemplatesService: StoreTemplatesService) {}
+  constructor(
+    private readonly storeTemplatesService: StoreTemplatesService,
+    private readonly imageLibrary: ImageLibraryService,
+  ) {}
 
   @Get('presets')
   getPresets() {
@@ -156,6 +161,19 @@ export class StoreTemplatesController {
     return { url: `${imageBaseUrl}${relativePath}`, path: relativePath };
   }
 
+  // Stock photo picker for the theme editor (curated, saved, and live search when configured)
+  @UseGuards(JwtAuthGuard)
+  @Get('images')
+  async browseImages(@Query() query: BrowseImagesDto, @GetUser() user: User) {
+    if (user.role !== UserRole.STORE_OWNER && user.role !== UserRole.ADMIN) {
+      throw new ForbiddenException('Only store owners can browse theme images');
+    }
+    return {
+      searchEnabled: this.imageLibrary.searchEnabled,
+      images: await this.imageLibrary.browse(query.q ?? '', query.sector ?? 'general', query.role ?? 'hero'),
+    };
+  }
+
   // ── Theme library ──────────────────────────────────────────────────────────
 
   @UseGuards(JwtAuthGuard)
@@ -174,6 +192,12 @@ export class StoreTemplatesController {
   @Post(':id/publish')
   publishTheme(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
     return this.storeTemplatesService.publishTheme(user, id);
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Post(':id/unpublish')
+  unpublishTheme(@Param('id', ParseUUIDPipe) id: string, @GetUser() user: User) {
+    return this.storeTemplatesService.unpublishTheme(user, id);
   }
 
   @UseGuards(JwtAuthGuard)

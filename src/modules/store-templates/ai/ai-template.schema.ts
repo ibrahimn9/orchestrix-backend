@@ -53,6 +53,12 @@ const SUPPORTED_SECTION_TYPES = [
   'contact',
   'trust_badges',
   'split_editorial',
+  'testimonials',
+  'faq',
+  'marquee',
+  'image_banner',
+  'rich_text',
+  'whatsapp_cta',
 ] as const;
 
 const sectionSchema = z
@@ -94,8 +100,23 @@ const footerSchema = z
   })
   .passthrough();
 
+// Design tokens; unknown values fall back to defaults in the storefront
+const styleSchema = z
+  .object({
+    radius: z.string().optional(),
+    buttonShape: z.string().optional(),
+    buttonStyle: z.string().optional(),
+    cardStyle: z.string().optional(),
+    density: z.string().optional(),
+    container: z.string().optional(),
+    headingCase: z.string().optional(),
+    headingWeight: z.number().optional(),
+  })
+  .passthrough();
+
 export const aiTemplateConfigSchema = z
   .object({
+    style: styleSchema.optional(),
     storeName: z.string(),
     currency: z.string().optional(),
     layout: z.string(),
